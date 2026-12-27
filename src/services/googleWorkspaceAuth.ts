@@ -6,7 +6,18 @@ import {
   onAuthStateChanged,
   User,
 } from "firebase/auth";
-import firebaseConfig from "../../firebase-applet-config.json";
+
+const envFirebaseRaw = (import.meta as any).env?.VITE_FIREBASE_CONFIG;
+let firebaseConfig: Record<string, any> = {
+  apiKey: "unconfigured",
+  authDomain: "localhost",
+  projectId: "nexa-workspace",
+};
+try {
+  if (envFirebaseRaw) {
+    firebaseConfig = JSON.parse(envFirebaseRaw);
+  }
+} catch {}
 
 export const GMAIL_READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 export const GMAIL_COMPOSE_SCOPE = "https://www.googleapis.com/auth/gmail.compose";

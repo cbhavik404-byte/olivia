@@ -1,182 +1,144 @@
-// src/services/memoryRecallEngine.ts
-// Automatic Memory Recall Engine for NEXA
-// Retrieves relevant memories, ranks by relevance, reliability, recency, and status, and formats context for Gemini.
-
-import { nexaMemoryStorage } from "./nexaMemoryStorage";
 import { NexaMemory } from "../types";
+import { nexaMemoryStorage } from "./nexaMemoryStorage";
+import { apiFetch } from "./accessService";
 
-export interface RankedMemory {
-  memory: NexaMemory;
-  score: number;
-  matchedTerms: string[];
+function tokenize(text: string): string[] {
+  return (text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097F\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length > 2);
 }
 
-export class MemoryRecallEngine {
-  /**
-   * Retrieves memories relevant to the current user query and context.
-   */
-  public async retrieveRelevant(
-    query: string,
-    limit: number = 5,
-    options?: { activePersonalityId?: string; activeProjectId?: string }
-  ): Promise<NexaMemory[]> {
-    if (!query || !query.trim()) return [];
+class MemoryRecallEngine {
+  private lastSyncedCount = -1;
 
-    const allMemories = await nexaMemoryStorage.getAll();
-    if (allMemories.length === 0) return [];
+  public async retrieveRelevant(query: string, limit: number = 8): Promise<NexaMemory[]> {
+    const cleanQuery = (query || "").trim();
+    const localAll = await nexaMemoryStorage.getAll().catch(() => [] as NexaMemory[]);
+    const resultsMap = new Map<string, { mem: NexaMemory; score: number }>();
 
-    const activePersona = (options?.activePersonalityId || "default").toLowerCase();
-    const activeProject = options?.activeProjectId || "";
+    const queryTokens = new Set(tokenize(cleanQuery));
+    const lowerQ = cleanQuery.toLowerCase();
+    const isHistoryRecallQuery =
+      /\b(year|month|week|before|earlier|previous|remember|yaad|project|told you|bataya tha|hamne|humne)\b/i.test(lowerQ);
 
-    const cleanQuery = query.toLowerCase().trim();
-    const queryTokens = cleanQuery
-      .split(/\s+/)
-      .map((w) => w.replace(/[^a-z0-9_-]/g, ""))
-      .filter((w) => w.length > 2);
+    for (const mem of localAll) {
+      let score = mem.verificationStatus === "UserVerified" ? 0.35 : 0.15;
+      if (mem.tier === "identity" || mem.category === "Identity") score += 0.25;
+      if (mem.tier === "project" || mem.category === "Active") score += 0.2;
 
-    // Explicit intent checks
-    const isAskingAboutProjects =
-      cleanQuery.includes("planning to build") ||
-      cleanQuery.includes("what project") ||
-      cleanQuery.includes("what was i building") ||
-      cleanQuery.includes("my projects") ||
-      cleanQuery.includes("what i am building") ||
-      cleanQuery.includes("what i was building") ||
-      cleanQuery.includes("my goals");
-
-    const isAskingAboutIdentity =
-      cleanQuery.includes("who am i") ||
-      cleanQuery.includes("what do you know about me") ||
-      cleanQuery.includes("what is my name") ||
-      cleanQuery.includes("remember about me") ||
-      cleanQuery.includes("my age") ||
-      cleanQuery.includes("my birthday");
-
-    const isAskingAboutPreferences =
-      cleanQuery.includes("my preference") ||
-      cleanQuery.includes("what do i like") ||
-      cleanQuery.includes("how do i like") ||
-      cleanQuery.includes("my communication style");
-
-    const isAskingAboutMilestones =
-      cleanQuery.includes("what have i completed") ||
-      cleanQuery.includes("what did we achieve") ||
-      cleanQuery.includes("my milestones") ||
-      cleanQuery.includes("accomplishment");
-
-    const ranked: RankedMemory[] = [];
-
-    for (const mem of allMemories) {
-      // Strict personality isolation: persona-private memories stay isolated to that personality
-      const memPersona = (mem.personalityId || "shared").toLowerCase();
-      if (memPersona !== "shared" && memPersona !== activePersona) {
-        continue;
+      const haystack = `${mem.title} ${mem.content} ${(mem.tags || []).join(" ")} ${mem.projectName || ""}`.toLowerCase();
+      if (cleanQuery && haystack.includes(lowerQ)) {
+        score += 1.4;
       }
 
-      // Skip resolved temporary issues unless explicitly asked about past issues
-      if (mem.tier === "temporary" && mem.resolutionStatus === "resolved" && !cleanQuery.includes("resolved") && !cleanQuery.includes("past issue")) {
-        continue;
-      }
-
-      let score = 0;
-      const matchedTerms: string[] = [];
-      const titleLower = mem.title.toLowerCase();
-      const contentLower = mem.content.toLowerCase();
-      const tagsLower = (mem.tags || []).map((t) => t.toLowerCase());
-
-      // 1. Direct category intent boost
-      if (isAskingAboutProjects && (mem.category === "Active" || mem.category === "Milestones" || mem.tier === "project")) {
-        score += 15;
-      }
-      if (isAskingAboutIdentity && mem.category === "Identity") {
-        score += 15;
-      }
-      if (isAskingAboutPreferences && mem.category === "Preferences") {
-        score += 15;
-      }
-      if (isAskingAboutMilestones && mem.category === "Milestones") {
-        score += 15;
-      }
-
-      // 1b. Tier & Project Context Boost
-      if (mem.tier === "temporary" && mem.resolutionStatus !== "resolved") {
-        score += 3;
-      }
-      if (mem.tier === "project" && activeProject && (mem.projectId === activeProject || mem.projectName?.toLowerCase() === activeProject.toLowerCase())) {
-        score += 6;
-      }
-      if (memPersona === activePersona && memPersona !== "shared") {
-        score += 2.5;
-      }
-
-      // 2. Token Matching
-      for (const token of queryTokens) {
-        if (titleLower.includes(token)) {
-          score += 4;
-          matchedTerms.push(token);
-        } else if (contentLower.includes(token)) {
-          score += 2;
-          matchedTerms.push(token);
+      if (queryTokens.size > 0) {
+        const memTokens = new Set(tokenize(haystack));
+        let overlap = 0;
+        for (const qt of queryTokens) {
+          if (memTokens.has(qt)) overlap++;
         }
+        score += (overlap / Math.max(1, queryTokens.size)) * 1.5;
+      }
 
-        if (tagsLower.some((t) => t.includes(token))) {
-          score += 3;
-          matchedTerms.push(token);
+      if (isHistoryRecallQuery && (mem.category === "Active" || mem.category === "Milestones" || mem.category === "Identity")) {
+        score += 0.3;
+      }
+
+      resultsMap.set(mem.id, { mem, score });
+    }
+
+    // Query backend semantic vector store if reachable
+    if (cleanQuery) {
+      try {
+        const res = await apiFetch("/api/memory/search", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query: cleanQuery, limit }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const serverMatches: NexaMemory[] = Array.isArray(data?.memories) ? data.memories : [];
+          for (let i = 0; i < serverMatches.length; i++) {
+            const sm = serverMatches[i];
+            if (!sm || !sm.id) continue;
+            const semanticBoost = 1.6 - i * 0.1;
+            const prev = resultsMap.get(sm.id);
+            resultsMap.set(sm.id, {
+              mem: sm,
+              score: Math.max(prev?.score || 0, semanticBoost) + 0.5,
+            });
+          }
         }
-      }
-
-      // 3. Exact multi-word phrase matching
-      if (titleLower.includes(cleanQuery) || cleanQuery.includes(titleLower)) {
-        score += 10;
-      }
-
-      // 4. Quality & Verification status multiplier
-      if (mem.verificationStatus === "UserVerified") {
-        score += 2;
-      }
-      if (mem.status === "Active" || mem.status === "Planned") {
-        score += 1.5;
-      }
-
-      // 5. Recency boost (within last 7 days)
-      const daysSinceUpdate = (Date.now() - new Date(mem.updatedAt).getTime()) / (1000 * 60 * 60 * 24);
-      if (daysSinceUpdate < 7) {
-        score += 1.0;
-      }
-
-      if (score > 2) {
-        ranked.push({ memory: mem, score, matchedTerms });
+      } catch {
+        // Fallback to local indexed scores silently
       }
     }
 
-    // Sort descending by score
-    ranked.sort((a, b) => b.score - a.score);
+    const sorted = Array.from(resultsMap.values())
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map((entry) => entry.mem);
 
-    const topResults = ranked.slice(0, limit).map((r) => r.memory);
-
-    // Track recall usage statistics asynchronously
-    if (topResults.length > 0) {
-      nexaMemoryStorage.incrementRecall(topResults.map((m) => m.id)).catch(() => {});
-    }
-
-    return topResults;
+    return sorted;
   }
 
-  /**
-   * Formats retrieved memories into a high-density, prompt-ready context block.
-   */
   public formatForPrompt(memories: NexaMemory[]): string {
     if (!memories || memories.length === 0) return "";
-
     const lines = memories.map((m) => {
-      const tierStr = m.tier ? ` | ${m.tier.toUpperCase()}` : "";
-      const projStr = m.projectName ? ` | Project: ${m.projectName}` : "";
-      const statusStr = m.status ? ` [${m.status}${tierStr}${projStr}]` : "";
-      const sourceStr = m.verificationStatus === "UserVerified" ? "Verified" : "AI-Extracted";
-      return `• [${m.category.toUpperCase()}${statusStr}] "${m.title}" (${sourceStr}):\n  ${m.content}`;
+      const dateStr = m.createdAt ? new Date(m.createdAt).toLocaleDateString() : "";
+      const tagStr = m.tags?.length ? ` [${m.tags.slice(0, 4).join(", ")}]` : "";
+      return `• [${m.category}${dateStr ? ` • ${dateStr}` : ""}] ${m.title}: ${m.content}${tagStr}`;
     });
 
-    return `==================================================\nRECALLED LONG-TERM MEMORIES (PERSISTENT & ACTIVE):\n${lines.join("\n\n")}\n==================================================\nUse these recalled memories naturally when answering Bhavik. Do not robotically announce that you are looking up memory unless specifically asked.`;
+    return `==================================================
+SEMANTIC LONG-TERM MEMORY RECALL (CONTINUOUS ACROSS RELOADS & SESSIONS):
+If Bhavik asks about any past project, conversation, or thing he told you days/months/years ago, connect directly to these verified memories immediately without saying you forgot:
+${lines.join("\n")}
+==================================================`;
+  }
+
+  public async syncAllToServer(): Promise<void> {
+    try {
+      const localAll = await nexaMemoryStorage.getAll();
+      if (localAll.length === 0 || localAll.length === this.lastSyncedCount) return;
+
+      const existingMap = new Map<string, { title: string; content: string }>();
+      try {
+        const res = await apiFetch("/api/memory");
+        if (!res.ok) return;
+        const data = await res.json();
+        const serverList = Array.isArray(data?.memories) ? data.memories : [];
+        for (const sm of serverList) {
+          if (sm?.id) {
+            existingMap.set(sm.id, {
+              title: String(sm.title || "").trim(),
+              content: String(sm.content || "").trim(),
+            });
+          }
+        }
+      } catch {
+        return;
+      }
+
+      for (const mem of localAll.slice(0, 80)) {
+        const prev = existingMap.get(mem.id);
+        if (
+          prev &&
+          prev.title === String(mem.title || "").trim() &&
+          prev.content === String(mem.content || "").trim()
+        ) {
+          continue;
+        }
+        await apiFetch("/api/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(mem),
+        }).catch(() => {});
+      }
+      this.lastSyncedCount = localAll.length;
+    } catch {}
   }
 }
 

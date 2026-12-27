@@ -1,99 +1,81 @@
 export type AppState = "idle" | "listening" | "processing" | "speaking";
-export type NexaMood = "sassy" | "dramatic" | "happy" | "neutral" | "analytical" | "visionary" | "shy";
-export type KissAnimationType = "heart_burst" | "floating_lips" | "love_letter_swarm";
 
-export type AvatarVocalEmotion = 
-  | "neutral" 
-  | "shocked" 
-  | "happy" 
-  | "flattered" 
-  | "intimate" 
-  | "sad" 
-  | "defensive" 
+export type NexaMood =
+  | "neutral"
+  | "happy"
+  | "sassy"
+  | "dramatic"
+  | "analytical"
+  | "visionary"
+  | "shy"
+  | "angry"
+  | "sad"
+  | "crying"
   | "playful"
-  | "shy";
+  | "excited"
+  | "flattered"
+  | "intimate"
+  | "defensive";
+
+export type AvatarVocalEmotion =
+  | "neutral"
+  | "crying"
+  | "sad"
+  | "angry"
+  | "happy"
+  | "excited"
+  | "flattered"
+  | "shy"
+  | "intimate"
+  | "playful"
+  | "defensive"
+  | "sassy"
+  | "teasing"
+  | "loving"
+  | "shocked";
 
 export type OliviaVoiceStyle =
-  | "auto"
-  | "kawaii"
-  | "tsundere"
+  | "default"
+  | "cute"
+  | "naughty"
   | "playful"
+  | "angry"
+  | "crying"
   | "shy"
+  | "whisper"
+  | "serious"
+  | "excited"
   | "romantic"
-  | "excited"
-  | "dramatic"
-  | "mischievous"
-  | "serious";
+  | "kawaii";
 
-export interface OliviaCreatorConfig {
-  cutePercent: number;
-  naughtyPercent: number;
-  playfulPercent: number;
-  voiceName: "Zephyr" | "Aoede" | "Kore" | "Puck" | "Charon" | "Fenrir";
-  basePitch: number;
-  baseSpeed: number;
-  expressiveTtsEnabled: boolean;
-  hinglishMix: "balanced" | "heavy_hinglish" | "english_dominant";
-  enableJapaneseExpressions: boolean;
-  enableActionDescriptions: boolean;
-  actionFrequency: "occasional" | "minimal" | "expressive";
-  signaturePhrase: string;
-  seriousModeAutoAdapt: boolean;
-  customDirectives: string;
-}
+export type KissAnimationType = "heart_burst" | "floating_lips" | "love_letter_swarm";
 
-export type CocoVoiceStyle =
-  | "auto"
-  | "late_night"
-  | "affectionate"
-  | "curious"
-  | "playful"
-  | "gentle_sad"
-  | "excited"
-  | "casual_gossip"
-  | "technical_warm";
-
-export interface VocalEmotionData {
-  emotion: AvatarVocalEmotion;
-  intensity: number; // 0 to 1
-  trigger: "acoustic_shout" | "acoustic_whisper" | "praise" | "scolding" | "model_tool" | "manual" | "sentiment";
-  decibels?: number;
-  userSpokeText?: string;
-  timestamp?: number;
-}
-export type PersonalityMode = 
-  | "default" 
+export type PersonalityMode =
+  | "default"
   | "oliviya"
   | "coco"
   | "zoya"
-  | "elon" 
-  | "jobs" 
-  | "altman" 
-  | "hormozi" 
-  | "mrbeast" 
-  | "naval" 
-  | "buffett" 
-  | "goggins" 
-  | "communication" 
-  | "kahneman"
   | "sensei"
-  | "feynman"
-  | "tesla"
-  | "munger"
-  | "davinci"
-  | "lincoln"
-  | "aurelius"
-  | "turing"
-  | string;
+  | "elon"
+  | "jobs"
+  | "altman"
+  | "sundar"
+  | "satya"
+  | "gandhi"
+  | "krishna"
+  | "chanakya"
+  | "ratan"
+  | "kalam"
+  | (string & {});
 
 export interface Personality {
-  id: string;
+  id: PersonalityMode;
   name: string;
   shortName: string;
   title: string;
   subtitle: string;
-  gender: "male" | "female" | "neutral";
-  defaultVoice: string; // "Fenrir" | "Charon" | "Kore" | "Zephyr" | "Puck"
+  gender: "female" | "male" | "neutral";
+  defaultVoice: string;
   avatarIcon: string;
   avatarLetter: string;
   badge: string;
@@ -102,9 +84,24 @@ export interface Personality {
   tagline: string;
   tags: string[];
   welcomeMessage: string;
-  safetyRedirect: string;
+  safetyRedirect?: string;
   systemInstruction: string;
   isCustom?: boolean;
+}
+
+export interface MemeResult {
+  id: string;
+  topic: string;
+  title: string;
+  setupText: string;
+  punchlineText: string;
+  visualContext: string;
+  sourceName: string;
+  sourceUrl: string;
+  imageUrl?: string;
+  suggestedReaction?: string;
+  laughterTier?: "giggle" | "chuckle" | "warm" | "resonant";
+  fetchedAt: number;
 }
 
 export interface ChatMessage {
@@ -112,101 +109,130 @@ export interface ChatMessage {
   sender: "user" | "nexa";
   text: string;
   image?: string;
-  isFinal?: boolean;
+  meme?: MemeResult;
+  memes?: MemeResult[];
+  activeMemeIndex?: number;
   timestamp?: number;
+  isFinal?: boolean;
 }
 
 export interface Habit {
   id: string;
   name: string;
-  completedDays: string[]; // ISO dates
+  completedDays: string[];
 }
 
-export type SoundscapeType = "rain" | "lofi" | "binaural" | "ocean" | "cafe" | "nature" | "whitenoise" | "off";
+export type SoundscapeType =
+  | "off"
+  | "rain"
+  | "binaural"
+  | "lofi"
+  | "ocean"
+  | "cafe"
+  | "nature"
+  | "whitenoise";
 
-export type SlideLayout = 
-  | "title" 
-  | "bento_grid" 
-  | "metrics_kpi" 
-  | "problem_solution" 
-  | "timeline_roadmap" 
-  | "quote_highlight" 
-  | "bullets_visual";
+export type MemoryCategory =
+  | "Identity"
+  | "Preferences"
+  | "Life"
+  | "Active"
+  | "Relationships"
+  | "Milestones"
+  | "Behaviors";
 
-export interface PPTSlide {
-  slideNumber: number;
-  layout?: SlideLayout;
-  title: string;
-  subtitle?: string;
-  tag?: string;
-  contextSummary?: string; // Clear executive context establishing the slide's purpose
-  imageUrl?: string;       // High-resolution relevant contextual visual
-  imageCaption?: string;   // Descriptive caption for the visual
-  bullets: string[];
-  kpis?: { value: string; label: string; change?: string; color?: string }[];
-  cards?: { icon?: string; heading: string; description: string; tag?: string }[];
-  timeline?: { step: string; title: string; desc: string; status?: "completed" | "in_progress" | "upcoming" }[];
-  comparison?: { leftHeading: string; leftItems: string[]; rightHeading: string; rightItems: string[] };
-  quote?: { text: string; author?: string; role?: string };
-  visualDirection: string;
-  speakerNotes: string;
-}
+export type MemoryStatus = "Active" | "Planned" | "Completed" | "Archived";
 
-export interface PPTDeck {
-  topic: string;
-  targetAudience: string;
-  overview: string;
-  theme?: "cyberpunk" | "executive" | "emerald" | "sunset" | "quartz";
-  slides: PPTSlide[];
-}
+export type VerificationStatus = "UserVerified" | "AIExtracted" | "Unverified";
 
-export interface ThumbnailConcept {
+export type MemorySource = "Manual" | "Automatic";
+
+export type MemoryTier = "identity" | "project" | "temporary" | "long_term";
+
+export type MemoryResolutionStatus = "active" | "resolved" | "superseded";
+
+export type MemorySortOption =
+  | "updated_desc"
+  | "created_desc"
+  | "created_asc"
+  | "alphabetical"
+  | "recall_count"
+  | "confidence_desc"
+  | "recalled_desc";
+
+export interface NexaMemory {
   id: string;
-  archetype?: "curiosity_gap" | "before_after" | "authority_blueprint" | "shock_reaction";
+  userId: string;
   title: string;
-  hook: string;
-  fomoAngle?: string;              // High-voltage FOMO trigger (e.g. "99% will be replaced", "Disappearing in 24h")
-  expressionType?: string;          // Crazy human expression (e.g. "Shock gasp wide eyes", "Mind-blown disbelief")
-  visualHierarchy: string;
-  textOverlay: string;
-  subTextOverlay?: string;
-  badgeText?: string;
-  colorPalette: string[];
-  compositionTip: string;
-  ctrPredictionScore?: number;
-  cognitiveTension?: string;
-  mobileReadability?: string;
-  prompt: string;
-  imageUrl?: string;
-  primarySubjectImage?: string;     // Element 1: Crazy expression human subject (no face-swap)
-  secondaryProofImage?: string;     // Element 2: Contextual proof image (chart, terminal, dashboard)
-  visualElementsSummary?: string[] | string; // Breakdown of the 3+ distinct overlaid visual elements
-  noFaceSwapDirective?: string;     // Explicit safeguard ensuring no face-swapping occurs
-  abVariantNote?: string;
+  content: string;
+  category: MemoryCategory;
+  tags: string[];
+  source: MemorySource;
+  status: MemoryStatus;
+  verificationStatus: VerificationStatus;
+  confidence: number;
+  createdAt: string;
+  updatedAt: string;
+  lastRecalledAt: string | null;
+  recallCount: number;
+  relatedMemoryIds: string[];
+  sourceConversationId: string | null;
+  tier?: MemoryTier;
+  resolutionStatus?: MemoryResolutionStatus;
+  projectName?: string;
+  personalityId?: string;
+  embedding?: number[];
+  embeddingModel?: string;
 }
 
-export interface DocumentDraft {
-  type: string;
-  title: string;
-  subtitle?: string;
-  sections: { heading: string; content: string }[];
-  summary: string;
+export interface MemoryExtractionResult {
+  shouldSave?: boolean;
+  action?: "SAVE" | "UPDATE" | "SKIP" | "ASK";
+  existingMemoryId?: string;
+  title?: string;
+  content?: string;
+  category?: MemoryCategory;
+  tags?: string[];
+  status?: MemoryStatus;
+  confidence?: number;
+  reason?: string;
+  memories?: Array<{
+    title: string;
+    content: string;
+    category: MemoryCategory;
+    tags: string[];
+    status: MemoryStatus;
+    confidence: number;
+    tier?: MemoryTier;
+    projectName?: string;
+  }>;
 }
 
-export interface ProposalDraft {
-  clientName: string;
-  projectName: string;
-  executiveSummary: string;
-  problemStatement: string;
-  proposedServices: string[];
-  deliverables: { item: string; description: string; timeline: string }[];
-  timelineWeeks: string;
-  investmentAmount: string;
-  paymentTerms: string;
-  nextSteps: string[];
+export interface MemorySettings {
+  autoMemoryEnabled: boolean;
+  notifyOnAutoSave: boolean;
+  reviewBeforeSave: boolean;
+  maxRecallItems: number;
 }
 
-export type OutreachStatus = "draft" | "approved" | "sent" | "replied" | "followup_needed";
+export type OutreachStatus =
+  | "draft"
+  | "approved"
+  | "sent"
+  | "followup_needed"
+  | "replied"
+  | "interested"
+  | "not_interested";
+
+export interface LeadSearchCriteria {
+  targetClientType: string;
+  region: string;
+  industry: string;
+  companySize: string;
+  offeringDescription: string;
+  tone: "friendly" | "formal" | "value-led" | "direct" | (string & {});
+  leadCount: number;
+}
 
 export interface LeadProspect {
   id: string;
@@ -224,42 +250,147 @@ export interface LeadProspect {
   emailSubject: string;
   emailBody: string;
   status: OutreachStatus;
+  followUpBody?: string;
   followUpDate?: string;
   notes?: string;
   lastUpdated: string;
 }
 
-export interface LeadSearchCriteria {
-  targetClientType: string;
-  region: string;
-  industry: string;
-  companySize: string;
-  offeringDescription: string;
-  tone: "professional" | "conversational" | "high-impact" | "value-led";
-  leadCount: number;
+export type SlideLayout =
+  | "hero"
+  | "two-column"
+  | "stats-grid"
+  | "timeline"
+  | "comparison"
+  | "quote"
+  | "chart-split"
+  | (string & {});
+
+export interface PPTSlide {
+  slideNumber?: number;
+  tag?: string;
+  title: string;
+  subtitle?: string;
+  contextSummary?: string;
+  layout?: SlideLayout;
+  bullets: string[];
+  speakerNotes?: string;
+  metricCallout?: { value: string; label: string } | string;
+  imagePrompt?: string;
+  imageUrl?: string;
+  imageCaption?: string;
+  iconName?: string;
+  visualHint?: string;
+  visualDirection?: string;
+  kpis?: Array<{ value: string; label: string; delta?: string; change?: string; color?: string }>;
+  cards?: Array<{ icon?: string; heading: string; description: string; tag?: string }>;
+  comparison?: {
+    leftTitle?: string;
+    leftPoints?: string[];
+    rightTitle?: string;
+    rightPoints?: string[];
+    leftHeading?: string;
+    leftItems?: string[];
+    rightHeading?: string;
+    rightItems?: string[];
+  };
+  timeline?: Array<{ step: string; title: string; desc: string; status?: string }>;
+  quote?: { text: string; author?: string; role?: string };
+}
+
+export interface PPTDeck {
+  title?: string;
+  topic?: string;
+  subtitle?: string;
+  targetAudience?: string;
+  overview?: string;
+  theme: string;
+  slides: PPTSlide[];
+}
+
+export interface ThumbnailConcept {
+  id?: string;
+  title?: string;
+  overlayText?: string;
+  textOverlay?: string;
+  subTextOverlay?: string;
+  badgeText?: string;
+  archetype?: string;
+  hook?: string;
+  fomoAngle?: string;
+  expressionType?: string;
+  visualElementsSummary?: string;
+  noFaceSwapDirective?: string;
+  visualHierarchy?: string;
+  compositionTip?: string;
+  cognitiveTension?: string;
+  prompt?: string;
+  abVariantNote?: string;
+  ctrPredictionScore?: number;
+  colorPalette?: string[];
+  composition?: string;
+  mobileReadability?: string;
+  subjectExpression?: string;
+  visualHook?: string;
+  backgroundScene?: string;
+}
+
+export interface DocumentDraft {
+  type?: string;
+  title: string;
+  subtitle?: string;
+  summary?: string;
+  sections: {
+    heading: string;
+    content: string;
+    bullets?: string[];
+  }[];
+}
+
+export interface ProposalDraft {
+  title?: string;
+  clientName?: string;
+  projectName?: string;
+  executiveSummary: string;
+  problemStatement?: string;
+  proposedServices?: string[];
+  deliverables: {
+    item: string;
+    description: string;
+    timeline: string;
+  }[];
+  timelineWeeks?: string;
+  investmentAmount?: string;
+  paymentTerms?: string;
+  nextSteps?: string[];
+  pricingTiers?: {
+    name: string;
+    price: string;
+    features: string[];
+  }[];
 }
 
 export type StudyDifficulty = "easy" | "medium" | "hard";
 
 export interface StudyQuestion {
-  id: string;
-  questionNumber: number;
+  id?: string;
+  questionNumber: number | string;
   question: string;
-  marks?: number;
-  difficulty: StudyDifficulty;
-  topic: string;
-  visualType?: "diagram" | "flowchart" | "equation" | "mindmap" | "table" | "ascii_art";
-  visualIllustration: string;
+  visualIllustration?: string;
   explanation: string;
+  answer?: string;
+  keyFormulaOrConcept?: string;
   keyFormulas?: string[];
+  commonMistakes?: string;
   examTip?: string;
-  practiceAnswer?: string;
   isMastered?: boolean;
+  marks?: string;
+  difficulty?: StudyDifficulty;
 }
 
 export interface StudyChatMessage {
   id: string;
-  sender: "sensei" | "student";
+  sender: "student" | "sensei";
   text: string;
   timestamp: number;
   visualSnippet?: string;
@@ -268,351 +399,152 @@ export interface StudyChatMessage {
 export interface StudyBoxState {
   subject: string;
   sourceTitle: string;
-  sourceType: "uploaded_paper" | "uploaded_pdf" | "uploaded_image" | "online_search" | "preset_syllabus";
+  sourceType?: string;
+  overviewSummary?: string;
+  syllabusBreakdown?: Array<{ topic: string; weightage?: string; importantTips?: string }>;
   difficultyLevel: StudyDifficulty;
-  overviewSummary: string;
-  syllabusBreakdown: {
-    topic: string;
-    weightage: string;
-    importantTips: string;
-  }[];
-  questions: StudyQuestion[];
+  totalQuestions: number;
   currentQuestionIndex: number;
+  questions: StudyQuestion[];
   blackboardNotes: string;
   studyChat: StudyChatMessage[];
-  lastUpdated: string;
+  rawExtractedText?: string;
+  lastUpdated?: string;
 }
 
-// ==========================================
-// NEXA ADVANCED LONG-TERM MEMORY SYSTEM TYPES
-// ==========================================
+export type SupportedAiPlatform = "chatgpt" | "claude" | "gemini" | "grok" | "perplexity";
 
-export type MemoryCategory = 
-  | "Identity" 
-  | "Preferences" 
-  | "Life" 
-  | "Active" 
-  | "Relationships" 
-  | "Milestones" 
-  | "Behaviors";
+export const NEWS_CATEGORIES = [
+  "India",
+  "World",
+  "Technology",
+  "AI & Startups",
+  "Business & Markets",
+  "Science & Space",
+  "Cybersecurity",
+  "Politics & Policy",
+  "Defense & Geopolitics",
+  "Sports",
+  "Entertainment & Culture",
+  "Health & Environment",
+  "Education & Careers",
+] as const;
 
-export type MemorySource = "Manual" | "Automatic";
-export type MemoryStatus = "Active" | "Planned" | "Completed" | "Archived";
-export type VerificationStatus = "UserVerified" | "AIExtracted" | "Uncertain";
-export type MemoryTier = "long_term" | "temporary" | "project";
-export type MemoryResolutionStatus = "open" | "resolved";
+export type NewsCategory = (typeof NEWS_CATEGORIES)[number];
 
-export interface NexaMemory {
+export interface NewsArticle {
   id: string;
-  userId: string;
+  headline: string;
+  summary: string;
+  whyItMatters?: string;
+  category: NewsCategory | string;
+  confidenceStatus: "CONFIRMED" | "DEVELOPING" | "UNVERIFIED" | string;
+  crossCheckCount: number;
+  publishedAt: string;
+  eventTime?: string;
+  sourceLinks: {
+    publisher?: string;
+    url: string;
+    title?: string;
+  }[];
+}
+
+export type BriefingWindowType = "morning" | "evening" | "on_demand";
+
+export interface CognitiveBriefing {
+  id: string;
+  windowType: BriefingWindowType;
+  briefingDate: string;
   title: string;
-  content: string;
-  category: MemoryCategory;
-  tags: string[];
-  source: MemorySource;
-  status: MemoryStatus;
-  verificationStatus: VerificationStatus;
-  confidence: number | null; // 0.0 - 1.0 or null
-  createdAt: string; // ISO
-  updatedAt: string; // ISO
-  lastRecalledAt: string | null; // ISO
-  recallCount: number;
-  relatedMemoryIds: string[];
-  sourceConversationId: string | null;
-  tier?: MemoryTier;
-  projectId?: string | null;
-  projectName?: string | null;
-  personalityId?: string | null;
-  resolutionStatus?: MemoryResolutionStatus;
+  executiveSummary: string;
+  priorities: string[];
+  projectHighlights: string[];
+  researchHighlights: string[];
+  suggestedActions: string[];
+  modelUsed?: string;
+  dismissed?: boolean;
+  createdAt: string;
 }
 
-export interface MemorySettings {
-  autoMemoryEnabled: boolean;
-  notifyOnAutoSave: boolean;
-  reviewBeforeSave: boolean;
-  maxRecallItems: number;
+export interface ResearchLoopFinding {
+  id: string;
+  loopId: string;
+  loopTopic?: string;
+  headline: string;
+  synthesis: string;
+  architectureTakeaways: string[];
+  sources: { title: string; url: string }[];
+  savedMemoryId?: string | null;
+  createdAt: string;
 }
 
-export type MemorySortOption = 
-  | "updated_desc" 
-  | "created_desc" 
-  | "created_asc" 
-  | "alphabetical" 
-  | "recall_count";
-
-export interface MemoryExtractionResult {
-  action: "SAVE" | "UPDATE" | "SKIP" | "ASK";
-  title?: string;
-  content?: string;
-  category?: MemoryCategory;
-  tags?: string[];
-  status?: MemoryStatus;
-  existingMemoryId?: string | null;
-  reason?: string;
-  confidence?: number;
-}
-
-export type LanguageRegister = "professional" | "casual" | "friendly" | "playful" | "slang" | "mild_profanity";
-export type ProfanityLevel = 0 | 1 | 2 | 3;
-
-export interface PersonalityLanguageConfig {
-  personalityId: string;
-  languageRegister: LanguageRegister;
-  profanityLevel: ProfanityLevel;
-  allowSlang: boolean;
+export interface ResearchLoop {
+  id: string;
+  topic: string;
+  objective?: string;
+  intervalMinutes: number;
+  autoArchiveToMemory: boolean;
+  status: "active" | "paused" | "running" | "error";
+  runCount: number;
+  lastRunAt?: string | null;
+  nextRunAt?: string | null;
+  lastError?: string | null;
+  createdAt: string;
   updatedAt: string;
+  findings?: ResearchLoopFinding[];
 }
 
 export interface PersonalityKnowledgeEntry {
   id: string;
   personalityId: string;
+  layer?: "knowledge_update" | "perspective";
   topic: string;
   summary: string;
-  sourceUrl: string;
-  sourceTitle: string;
-  publishedAt: string;
-  retrievedAt: string;
-  contentHash: string;
-  version: number;
-  verificationStatus: "CONFIRMED" | "UNVERIFIED" | "DISPUTED" | "FALSE";
-  layer?: "core" | "knowledge_update" | "perspective";
-  isHistorical?: boolean;
+  verificationStatus: "CONFIRMED" | "DEVELOPING" | "FALSE" | string;
   sourceDate?: string;
-  confidence?: number;
+  publishedAt?: string;
+  retrievedAt: string;
+  sourceUrl?: string;
+  sourceTitle?: string;
 }
 
 export interface KnowledgeUpdateLog {
   id: string;
   personalityId: string;
-  status: "success" | "skipped" | "error";
+  status: string;
+  message: string;
   itemsAdded: number;
   itemsUpdated: number;
-  message: string;
-  timestamp: string;
-}
-
-export interface ConversationSnapshot {
-  id: string;
-  title: string;
-  projectId?: string | null;
-  personalityId: string;
-  summary: string;
-  turns: { sender: "user" | "nexa"; text: string; timestamp?: string }[];
-  savedAt: string;
-}
-
-export interface AuditLogEntry {
-  id: string;
-  actionType: string;
-  target: string;
-  status: "confirmed" | "executed" | "rejected" | "failed";
-  confirmedByUser: boolean;
-  details: string;
-  timestamp: string;
-}
-
-export interface ApiTelemetryEntry {
-  id: string;
-  endpoint: string;
-  operation: string;
-  model: string;
-  attemptCount: number;
-  fallbackUsed: boolean;
-  latencyMs: number;
-  status: "success" | "quota_limited" | "error";
-  httpStatus: number;
-  errorMessage?: string | null;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  totalTokens?: number | null;
-  estimatedCostUsd?: number | null;
-  costStatus: string;
   createdAt: string;
-}
-
-export interface ApiTelemetrySummary {
-  totalCalls: number;
-  successCalls: number;
-  quotaLimitedCalls: number;
-  errorCalls: number;
-  fallbackCalls: number;
-  avgLatencyMs: number;
-  totalPromptTokens: number;
-  totalCompletionTokens: number;
-  totalTokens: number;
-  knownCostUsd: number | null;
-}
-
-// ==========================================
-// BROWSER OPERATOR & CHROME EXTENSION TYPES
-// ==========================================
-
-export interface BrowserTabInfo {
-  id: number;
-  windowId: number;
-  title: string;
-  url: string;
-  active: boolean;
-  favIconUrl?: string;
-  isNexaTab?: boolean;
-}
-
-export type SupportedAiPlatform = "chatgpt" | "claude" | "gemini" | "grok" | "perplexity";
-
-export interface BrowserBridgeStatus {
-  extensionConnected: boolean;
-  extensionlessReady?: boolean;
-  extensionVersion?: string;
-  connectedAt?: string;
-  tabCount: number;
-  tabs: BrowserTabInfo[];
-}
-
-// ==========================================
-// GMAIL AI ASSISTANT TYPES
-// ==========================================
-
-export interface GmailAttachmentMeta {
-  filename: string;
-  mimeType: string;
-  size: number;
-}
-
-export interface GmailMessageSummary {
-  id: string;
-  threadId: string;
-  from: string;
-  to: string;
-  subject: string;
-  snippet: string;
-  bodyText: string;
-  date: string;
-  internalDateMs: number;
-  isUnread: boolean;
-  labels: string[];
-  attachments: GmailAttachmentMeta[];
-  urgency: "high" | "normal" | "low";
-  detectedDeadlines: string[];
-}
-
-export interface PendingGmailSendApproval {
-  id: string;
-  mode: "reply" | "new" | "draft_send";
-  to: string;
-  subject: string;
-  body: string;
-  threadId?: string;
-  inReplyTo?: string;
-  references?: string;
-  draftId?: string;
-  requiresPhraseConfirmation: boolean;
-}
-
-// ==========================================
-// LIVE NEWS INTELLIGENCE ENGINE TYPES
-// ==========================================
-
-export const NEWS_CATEGORIES = [
-  "National",
-  "International",
-  "Politics & Government",
-  "Technology & AI",
-  "Business & Startups",
-  "Economy & Finance",
-  "Science & Space",
-  "Entertainment",
-  "Gaming",
-  "Sports",
-  "Education",
-  "Cybersecurity",
-  "Major Breaking News",
-] as const;
-
-export type NewsCategory = (typeof NEWS_CATEGORIES)[number];
-export type NewsConfidenceStatus = "CONFIRMED" | "DEVELOPING" | "UNVERIFIED";
-
-export interface NewsSourceLink {
-  title: string;
-  url: string;
-  publisher: string;
-}
-
-export interface NewsArticle {
-  id: string;
-  headline: string;
-  category: NewsCategory;
-  summary: string;
-  whyItMatters: string;
-  publishedAt: string;
-  eventTime: string;
-  sourceLinks: NewsSourceLink[];
-  confidenceStatus: NewsConfidenceStatus;
-  crossCheckCount: number;
-  createdAt: string;
-  updatedAt: string;
-}
-
-// ==========================================
-// CONTINUOUS SCREEN SESSION OBSERVER TYPES
-// ==========================================
-
-export interface ScreenObservationFrame {
-  index: number;
-  timestamp: string;
-  label: string;
-  imageDataUrl: string;
-  changeScore: number;
-  note?: string;
 }
 
 export interface ScreenWebsiteAnalysisReport {
-  sessionStartedAt: string;
-  sessionEndedAt: string;
   totalFramesCaptured: number;
+  coverageDisclaimer: string;
   observedSections: string[];
+  missingSections: string[];
   structureAndHierarchy: string;
   navigationAndUx: string;
   designConsistency: string;
   contentAndClarity: string;
-  missingSections: string[];
   bugsOrIssues: string[];
   prioritizedImprovements: string[];
-  coverageDisclaimer: string;
 }
 
-// ==========================================
-// SELF-IMPROVEMENT ADVISOR & BACKLOG TYPES
-// ==========================================
-
-export type ImprovementStatus = "Proposed" | "Approved" | "In Progress" | "Completed" | "Rejected";
-export type ImprovementDifficulty = "Low" | "Medium" | "High";
-export type ImprovementPriority = "Critical" | "High" | "Medium" | "Low";
-
-export interface ImprovementBacklogItem {
-  id: string;
-  proposedFeature: string;
-  whyNeeded: string;
-  expectedBenefit: string;
-  difficulty: ImprovementDifficulty;
-  dependencies: string[];
-  priority: ImprovementPriority;
-  status: ImprovementStatus;
-  sourceType: "telemetry" | "gap" | "user_request" | "system_audit";
-  requiresApproval: boolean;
-  createdAt: string;
-  updatedAt: string;
+export interface AvatarBlendshapeWeights {
+  jawOpen: number;
+  mouthSmile: number;
+  mouthPucker: number;
+  mouthFunnel: number;
+  mouthWide: number;
+  browRaise: number;
+  browFurrow: number;
+  eyeBlink: number;
+  viseme: "sil" | "AA" | "E" | "I" | "O" | "U" | "M" | "F";
 }
 
-export interface CapabilityGapEntry {
-  id: string;
-  commandText: string;
-  intent: string;
-  reason: string;
-  category: string;
-  status: "logged" | "addressed";
-  occurrenceCount: number;
-  lastOccurredAt: string;
-  createdAt: string;
+export interface VocalEmotionData {
+  emotion: AvatarVocalEmotion;
+  confidence: number;
+  intensity: number;
 }
-
-

@@ -2,7 +2,21 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import { ErrorBoundary } from "./components/ErrorBoundary";
+import { installProtectedFetchInterceptor } from "./services/accessService";
 import "./index.css";
+
+installProtectedFetchInterceptor();
+
+if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+  navigator.serviceWorker
+    .getRegistrations()
+    .then((regs) => {
+      for (const r of regs) {
+        r.unregister().catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
 
 // Global error guards to intercept unhandled promise rejections or script errors safely
 if (typeof window !== "undefined") {

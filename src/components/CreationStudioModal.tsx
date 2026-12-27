@@ -40,9 +40,10 @@ import {
   ZoomIn
 } from "lucide-react";
 import pptxgen from "pptxgenjs";
-import { getGeminiClient } from "../services/aiClient";
+import { getGeminiClient, generateStudioImage } from "../services/aiClient";
 import { GEMINI_MODELS } from "../config/modelRegistry";
 import { PPTDeck, PPTSlide, ThumbnailConcept, DocumentDraft, ProposalDraft, SlideLayout } from "../types";
+import { extractJsonFromText } from "../utils/jsonHelper";
 
 interface CreationStudioModalProps {
   isOpen: boolean;
@@ -69,6 +70,7 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
 
   const [copied, setCopied] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [studioNotice, setStudioNotice] = useState<string | null>(null);
 
   // PPT State
   const [pptTopic, setPptTopic] = useState("AI Agents & Autonomous Workflows for 2026");
@@ -103,10 +105,15 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
   const [uploadedPhotos, setUploadedPhotos] = useState<UploadedPhotoItem[]>([]);
   const [primaryPhotoIndex, setPrimaryPhotoIndex] = useState<number>(0);
 
-  // High-Tech AI Prompt-Based Thumbnail Studio (ChatGPT & Gemini Quality)
+  // High-Tech AI Prompt-Based Image & Thumbnail Studio (ChatGPT & Gemini Quality)
   const [thumbnailSubTab, setThumbnailSubTab] = useState<"ai_prompt" | "hook_strategy">("ai_prompt");
+  const [studioGenMode, setStudioGenMode] = useState<"image" | "thumbnail">("image");
+  const [imageAspectRatio, setImageAspectRatio] = useState<"1:1" | "16:9" | "9:16" | "4:3" | "3:4">("1:1");
+  const [autoEnhancePrompt, setAutoEnhancePrompt] = useState<boolean>(true);
+  const [lastEnhancedPrompt, setLastEnhancedPrompt] = useState<string>("");
+  const [aiImageError, setAiImageError] = useState<string | null>(null);
   const [customAiPrompt, setCustomAiPrompt] = useState<string>(
-    "Ultra high-tech YouTube thumbnail: cinematic 8K photorealistic creator with shocked gasp expression in neon cyber studio, floating 3D glowing holographic neural circuits, vibrant green exponential growth charts (+940% spike), high-voltage 3D text 'IT REPLACED ME?!' with glowing red alert badge. Octane render, cinematic rim lighting, volumetric smoke, photorealistic, 16:9 aspect ratio."
+    "A futuristic cyberpunk Indian developer desk at night, glowing holographic screens, dramatic neon cyan and amber studio rim lighting, ultra detailed editorial photography."
   );
   const [isEnhancingPrompt, setIsEnhancingPrompt] = useState(false);
   const [isGeneratingAiImage, setIsGeneratingAiImage] = useState(false);
@@ -121,6 +128,151 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
   const [fullscreenImagePreview, setFullscreenImagePreview] = useState<string | null>(null);
 
   const thumbnailCanvasRef = useRef<HTMLCanvasElement | null>(null);
+
+  // Unified Slide Theme Palettes used across React Viewer, HTML Deck Export & PPTX Export
+  type PptThemeKey = "cyberpunk" | "executive" | "emerald" | "sunset" | "quartz";
+  const PPT_THEME_PALETTES: Record<
+    PptThemeKey,
+    {
+      label: string;
+      stageBgClass: string;
+      stageBorderClass: string;
+      glowClass: string;
+      tagTextClass: string;
+      subtitleTextClass: string;
+      accentBgClass: string;
+      accentBadgeClass: string;
+      dotActiveClass: string;
+      buttonPrimaryClass: string;
+      pptxBg: string;
+      pptxSurface: string;
+      pptxAccent: string;
+      pptxSecondary: string;
+      pptxText: string;
+      pptxMuted: string;
+      htmlBodyBg: string;
+      htmlBodyText: string;
+      htmlAccentHex: string;
+      htmlAccentTextHex: string;
+    }
+  > = {
+    cyberpunk: {
+      label: "Cyberpunk Obsidian",
+      stageBgClass: "bg-gradient-to-br from-[#0c0f18] via-[#090b12] to-black",
+      stageBorderClass: "border-amber-500/35",
+      glowClass: "bg-amber-500/10",
+      tagTextClass: "text-amber-400",
+      subtitleTextClass: "text-amber-300/90",
+      accentBgClass: "bg-amber-500/10 border-amber-500/30",
+      accentBadgeClass: "bg-amber-500/20 text-amber-300 border-amber-500/30",
+      dotActiveClass: "bg-amber-400 shadow-[0_0_8px_#f59e0b]",
+      buttonPrimaryClass: "bg-amber-500 hover:bg-amber-400 text-black",
+      pptxBg: "0B0F19",
+      pptxSurface: "131B2E",
+      pptxAccent: "F59E0B",
+      pptxSecondary: "38BDF8",
+      pptxText: "F8FAFC",
+      pptxMuted: "94A3B8",
+      htmlBodyBg: "#06080e",
+      htmlBodyText: "#f8fafc",
+      htmlAccentHex: "#f59e0b",
+      htmlAccentTextHex: "#000000",
+    },
+    executive: {
+      label: "Executive Navy",
+      stageBgClass: "bg-gradient-to-br from-[#0a1628] via-[#07101f] to-[#040812]",
+      stageBorderClass: "border-sky-400/35",
+      glowClass: "bg-sky-500/10",
+      tagTextClass: "text-sky-400",
+      subtitleTextClass: "text-sky-200/90",
+      accentBgClass: "bg-sky-500/10 border-sky-400/30",
+      accentBadgeClass: "bg-sky-500/20 text-sky-300 border-sky-400/30",
+      dotActiveClass: "bg-sky-400 shadow-[0_0_8px_#38bdf8]",
+      buttonPrimaryClass: "bg-sky-400 hover:bg-sky-300 text-slate-950",
+      pptxBg: "0A1628",
+      pptxSurface: "11223D",
+      pptxAccent: "38BDF8",
+      pptxSecondary: "60A5FA",
+      pptxText: "F8FAFC",
+      pptxMuted: "94A3B8",
+      htmlBodyBg: "#07101f",
+      htmlBodyText: "#f8fafc",
+      htmlAccentHex: "#38bdf8",
+      htmlAccentTextHex: "#082f49",
+    },
+    emerald: {
+      label: "Deep Emerald",
+      stageBgClass: "bg-gradient-to-br from-[#061c17] via-[#041410] to-[#020a08]",
+      stageBorderClass: "border-emerald-400/35",
+      glowClass: "bg-emerald-500/10",
+      tagTextClass: "text-emerald-400",
+      subtitleTextClass: "text-emerald-200/90",
+      accentBgClass: "bg-emerald-500/10 border-emerald-400/30",
+      accentBadgeClass: "bg-emerald-500/20 text-emerald-300 border-emerald-400/30",
+      dotActiveClass: "bg-emerald-400 shadow-[0_0_8px_#34d399]",
+      buttonPrimaryClass: "bg-emerald-400 hover:bg-emerald-300 text-slate-950",
+      pptxBg: "061C17",
+      pptxSurface: "0D2B24",
+      pptxAccent: "34D399",
+      pptxSecondary: "2DD4BF",
+      pptxText: "F0FDF4",
+      pptxMuted: "A7F3D0",
+      htmlBodyBg: "#041410",
+      htmlBodyText: "#f0fdf4",
+      htmlAccentHex: "#34d399",
+      htmlAccentTextHex: "#022c22",
+    },
+    sunset: {
+      label: "Sunset Coral",
+      stageBgClass: "bg-gradient-to-br from-[#1f0d16] via-[#140912] to-[#09050a]",
+      stageBorderClass: "border-rose-400/35",
+      glowClass: "bg-rose-500/10",
+      tagTextClass: "text-rose-400",
+      subtitleTextClass: "text-orange-200/90",
+      accentBgClass: "bg-rose-500/10 border-rose-400/30",
+      accentBadgeClass: "bg-rose-500/20 text-rose-300 border-rose-400/30",
+      dotActiveClass: "bg-rose-400 shadow-[0_0_8px_#fb7185]",
+      buttonPrimaryClass: "bg-rose-400 hover:bg-rose-300 text-slate-950",
+      pptxBg: "1F0D16",
+      pptxSurface: "2E1422",
+      pptxAccent: "FB7185",
+      pptxSecondary: "FB923C",
+      pptxText: "FFF1F2",
+      pptxMuted: "FDA4AF",
+      htmlBodyBg: "#140912",
+      htmlBodyText: "#fff1f2",
+      htmlAccentHex: "#fb7185",
+      htmlAccentTextHex: "#4c0519",
+    },
+    quartz: {
+      label: "Quartz Violet",
+      stageBgClass: "bg-gradient-to-br from-[#161026] via-[#0e0a1a] to-[#06040c]",
+      stageBorderClass: "border-violet-400/35",
+      glowClass: "bg-violet-500/10",
+      tagTextClass: "text-violet-300",
+      subtitleTextClass: "text-fuchsia-200/90",
+      accentBgClass: "bg-violet-500/10 border-violet-400/30",
+      accentBadgeClass: "bg-violet-500/20 text-violet-200 border-violet-400/30",
+      dotActiveClass: "bg-violet-400 shadow-[0_0_8px_#a78bfa]",
+      buttonPrimaryClass: "bg-violet-400 hover:bg-violet-300 text-slate-950",
+      pptxBg: "161026",
+      pptxSurface: "22183A",
+      pptxAccent: "A78BFA",
+      pptxSecondary: "E879F9",
+      pptxText: "F5F3FF",
+      pptxMuted: "C4B5FD",
+      htmlBodyBg: "#0e0a1a",
+      htmlBodyText: "#f5f3ff",
+      htmlAccentHex: "#a78bfa",
+      htmlAccentTextHex: "#2e1065",
+    },
+  };
+
+  const activeThemeKey: PptThemeKey = ((pptDeck?.theme as PptThemeKey) in PPT_THEME_PALETTES
+    ? (pptDeck?.theme as PptThemeKey)
+    : pptTheme) || "cyberpunk";
+  const activeSlideTheme = PPT_THEME_PALETTES[activeThemeKey] || PPT_THEME_PALETTES.cyberpunk;
+  const [failedSlideImages, setFailedSlideImages] = useState<Record<string, boolean>>({});
 
   // Helper to ensure every PPT slide has a topic-relevant high-res contextual visual
   const getSlideVisual = (slide: PPTSlide, index: number) => {
@@ -165,15 +317,22 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // Keyboard navigation for Presenter Mode
+  // Keyboard navigation for Presenter Mode (supports ArrowRight, Spacebar, ArrowLeft, Escape)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isFullscreenPresenter || !pptDeck) return;
-      if (e.key === "ArrowRight" || e.key === "Space") {
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) {
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown" || e.key === " " || e.code === "Space") {
+        e.preventDefault();
         setCurrentSlideIndex(prev => Math.min(pptDeck.slides.length - 1, prev + 1));
-      } else if (e.key === "ArrowLeft") {
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp") {
+        e.preventDefault();
         setCurrentSlideIndex(prev => Math.max(0, prev - 1));
       } else if (e.key === "Escape") {
+        e.preventDefault();
         setIsFullscreenPresenter(false);
       }
     };
@@ -192,6 +351,7 @@ export const CreationStudioModal: React.FC<CreationStudioModalProps> = ({
   // 1. Generate Full Formatted PPT Deck
   const handleGeneratePPT = async () => {
     setIsGenerating(true);
+    setStudioNotice(null);
     try {
       const ai = getGeminiClient();
       if (!ai) throw new Error("API key not configured");
@@ -251,8 +411,8 @@ Return STRICT JSON matching this schema:
         }
       });
 
-      const parsed = JSON.parse(response.text || "{}");
-      if (parsed.slides && parsed.slides.length > 0) {
+      const parsed = extractJsonFromText<any>(response.text, {});
+      if (Array.isArray(parsed.slides) && parsed.slides.length > 0) {
         // Guarantee every slide has a verified relevant image and clear context
         const normalizedSlides = parsed.slides.map((s: PPTSlide, idx: number) => {
           const fallbackVis = getSlideVisual(s, idx);
@@ -263,7 +423,8 @@ Return STRICT JSON matching this schema:
             imageCaption: s.imageCaption || fallbackVis.caption
           };
         });
-        const finalDeck = { ...parsed, slides: normalizedSlides };
+        const finalDeck = { ...parsed, theme: pptTheme, slides: normalizedSlides };
+        setFailedSlideImages({});
         setPptDeck(finalDeck);
         setCurrentSlideIndex(0);
 
@@ -271,145 +432,185 @@ Return STRICT JSON matching this schema:
         onContextSync?.(
           "ppt",
           parsed.topic || pptTopic,
-          `Target Audience: ${parsed.targetAudience || pptAudience}, Slides: ${normalizedSlides.length}, Theme: ${parsed.theme || pptTheme}, Executive Summary: ${parsed.overview || ''}`
+          `Target Audience: ${parsed.targetAudience || pptAudience}, Slides: ${normalizedSlides.length}, Theme: ${pptTheme}, Executive Summary: ${parsed.overview || ''}`
         );
+      } else {
+        throw new Error("Empty slide deck generated");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("PPT Generation error:", e);
-      // Rich formatted fallback
+      setStudioNotice(`Live AI deck generation failed (${e?.message || "network or quota error"}); loaded a starter template below so you can keep editing or retry.`);
+      // Rich formatted fallback matching exact requested pptSlideCount
+      const baseFallbackSlides: PPTSlide[] = [
+        {
+          slideNumber: 1,
+          layout: "title",
+          tag: "EXECUTIVE BRIEFING 2026",
+          title: pptTopic,
+          subtitle: `Architectural Blueprint & Strategic Execution for ${pptAudience}`,
+          contextSummary: `High-level operational briefing introducing autonomous intelligence pipelines designed to accelerate ${pptTopic} with sub-250ms latency.`,
+          imageUrl: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "High-Performance Neural Silicon & Hardware Acceleration",
+          bullets: [
+            "Transitioning from manual oversight to deterministic autonomous agent swarms",
+            "Real-time multimodal speech & computer vision execution pipelines",
+            "Delivering 10x ROI with sub-250ms latency SLAs"
+          ],
+          visualDirection: "Minimal dark canvas with high-contrast accent typography and architectural framing.",
+          speakerNotes: `Welcome everyone. Today we are presenting the comprehensive strategy for ${pptTopic}, tailored specifically for ${pptAudience}.`
+        },
+        {
+          slideNumber: 2,
+          layout: "metrics_kpi",
+          tag: "PERFORMANCE BENCHMARKS",
+          title: "Measurable Impact & Acceleration",
+          subtitle: "Quantified performance gains achieved through autonomous execution",
+          contextSummary: "Empirical benchmarking across throughput, accuracy, and operational cost, verifying a 10x multiplier over legacy architectures.",
+          imageUrl: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "Real-Time Telemetry & Quantitative KPI Performance Matrix",
+          bullets: ["Zero operational downtime", "Deterministic verification gates"],
+          kpis: [
+            { value: "10x", label: "Execution Velocity", change: "+900% YoY", color: "amber" },
+            { value: "sub-250ms", label: "Voice/Vision Latency", change: "Real-time", color: "emerald" },
+            { value: "99.4%", label: "Accuracy Rate", change: "+14.2%", color: "blue" },
+            { value: "68%", label: "Cost Reduction", change: "Immediate", color: "purple" }
+          ],
+          visualDirection: "4-column Bento KPI blocks with luminous highlights and trend indicators.",
+          speakerNotes: "Take a look at these four cornerstone metrics. We are seeing a 10x acceleration in execution speed while dropping latency below 250ms."
+        },
+        {
+          slideNumber: 3,
+          layout: "bento_grid",
+          tag: "ARCHITECTURE PILLARS",
+          title: "Core System Infrastructure",
+          subtitle: "Modular, high-throughput components designed for zero-latency execution",
+          contextSummary: "Modular micro-service architecture separating real-time audio streams, vision frame perception, and deterministic execution.",
+          imageUrl: "https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "Autonomous Code Execution Matrix & Cryptographic Core",
+          bullets: ["Modular micro-services", "Continuous context synchronization"],
+          cards: [
+            { icon: "Zap", heading: "Real-Time Voice Engine", description: "Bi-directional WebSocket audio streaming with pitch-adaptive Web Audio processing.", tag: "Sub-200ms" },
+            { icon: "Layers", heading: "Visual Perception Matrix", description: "Sharp 1080p frame sampling with OCR, code understanding, and UI inspection.", tag: "Multimodal" },
+            { icon: "BarChart3", heading: "Autonomous Task Executor", description: "Deterministic tool orchestration, background browser actions, and live notepad memory.", tag: "Grounded" }
+          ],
+          visualDirection: "3-column glassmorphic cards with glowing border gradients and Lucide iconography.",
+          speakerNotes: "These three core pillars form the foundation of our autonomous ecosystem, working harmoniously to execute tasks end-to-end."
+        },
+        {
+          slideNumber: 4,
+          layout: "problem_solution",
+          tag: "PARADIGM SHIFT",
+          title: "Legacy Fragmentation vs Autonomous Engine",
+          subtitle: "Comparing traditional manual bottlenecks with unified AI workflows",
+          contextSummary: "Direct comparison between fragile manual workflows and resilient agentic execution pipelines with continuous state synchronization.",
+          imageUrl: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "Distributed Cloud Infrastructure & Global Latency Mesh",
+          bullets: ["Eliminating manual context handoffs"],
+          comparison: {
+            leftHeading: "Legacy Manual Workflow",
+            leftItems: [
+              "Disjointed tools requiring constant human switching",
+              "High latency (>10s) and manual data entry errors",
+              "Linear scaling costs with severe burnout risks",
+              "Fragmented context lost across disparate tabs"
+            ],
+            rightHeading: "NEXA Autonomous Ecosystem",
+            rightItems: [
+              "Unified bi-directional voice + vision + live execution",
+              "Sub-250ms instantaneous answers with tool grounding",
+              "Zero marginal cost per workflow step with infinite scale",
+              "Continuous persistent dialogue memory across sessions"
+            ]
+          },
+          visualDirection: "High-contrast split screen: muted red/slate on left, luminous emerald on right.",
+          speakerNotes: "Notice the clear contrast. On the left is the manual friction holding teams back; on the right is our instantaneous autonomous pipeline."
+        },
+        {
+          slideNumber: 5,
+          layout: "timeline_roadmap",
+          tag: "EXECUTION ROADMAP",
+          title: "Phased Deployment & Milestones",
+          subtitle: "Strategic step-by-step rollout ensuring zero downtime",
+          contextSummary: "Four-phase progressive rollout roadmap prioritizing stability, latency optimization, and enterprise swarm governance.",
+          imageUrl: "https://images.unsplash.com/photo-1531482615713-2afd69097998?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "Strategic Enterprise Alignment & Executive Leadership Review",
+          bullets: ["Predictable sprint milestones"],
+          timeline: [
+            { step: "Phase 1", title: "Architecture & Memory", desc: "Core bi-directional stream setup & persistent dialogue caching", status: "completed" },
+            { step: "Phase 2", title: "Tool & Studio Binding", desc: "Live PPT, Thumbnail, Document, and Web generator integration", status: "completed" },
+            { step: "Phase 3", title: "Optimization & SLAs", desc: "Sub-200ms audio buffer pruning & instant topic shifting", status: "in_progress" },
+            { step: "Phase 4", title: "Global Autonomous Scale", desc: "Multi-agent swarm execution across enterprise workflows", status: "upcoming" }
+          ],
+          visualDirection: "Horizontal timeline ribbon with glowing nodes, status tags, and connected gradient track.",
+          speakerNotes: "Here is our execution roadmap. Phases 1 and 2 are fully operational, and we are currently finalizing Phase 3 latency optimizations."
+        },
+        {
+          slideNumber: 6,
+          layout: "quote_highlight",
+          tag: "FOUNDATIONAL PRINCIPLE",
+          title: "The Future of Human-AI Collaboration",
+          subtitle: "Unlocking unprecedented creative and technical velocity",
+          contextSummary: "Philosophical foundation emphasizing human agency and creative acceleration over replacement.",
+          imageUrl: "https://images.unsplash.com/photo-1504384308090-c894fdcc538d?auto=format&fit=crop&w=1200&q=80",
+          imageCaption: "High-Velocity Engineering Lab & Autonomous Deployment Pipeline",
+          bullets: ["Empowering human creators with instant execution"],
+          quote: {
+            text: "Autonomous AI is not about replacing human creativity; it's about eliminating the friction between a creator's imagination and reality.",
+            author: "Bhavik",
+            role: "Lead Creator & AI Architect"
+          },
+          visualDirection: "Centrally framed quote card with bold quotation framing and author attribution.",
+          speakerNotes: "To close this section, this quote captures our fundamental mission: empowering creators to build without boundaries."
+        }
+      ];
+
+      const extraSlidesNeeded = Math.max(0, pptSlideCount - baseFallbackSlides.length);
+      const extraTemplates: PPTSlide[] = Array.from({ length: extraSlidesNeeded }, (_, idx) => {
+        const slideNum = baseFallbackSlides.length + idx + 1;
+        return {
+          slideNumber: slideNum,
+          layout: idx % 2 === 0 ? "bullets_visual" : "bento_grid",
+          tag: `DEEP DIVE MODULE 0${idx + 1}`,
+          title: `${pptTopic}: Operational Pillar ${idx + 1}`,
+          subtitle: `Targeted implementation details tailored for ${pptAudience}`,
+          contextSummary: `Detailing tactical deployment workflows, risk mitigation gates, and measurable operational milestones for phase ${idx + 1}.`,
+          imageUrl: getSlideVisual({ slideNumber: slideNum, title: pptTopic, bullets: [], visualDirection: "", speakerNotes: "" }, slideNum - 1).url,
+          imageCaption: `Implementation Blueprint — Stream 0${idx + 1}`,
+          bullets: [
+            `Deterministic validation checks prior to each ${pptTopic} milestone`,
+            `Automated telemetry dashboards built for ${pptAudience}`,
+            "Continuous feedback loops ensuring sustained accuracy and speed"
+          ],
+          ...(idx % 2 !== 0 ? {
+            cards: [
+              { icon: "ShieldCheck", heading: "Governance Gate", description: "Automated compliance and audit trail verification on every run.", tag: "Verified" },
+              { icon: "Zap", heading: "Edge Acceleration", description: "Zero-overhead orchestration reducing roundtrip stalls.", tag: "Fast" },
+              { icon: "Target", heading: "Outcome Alignment", description: `KPIs calibrated directly to ${pptAudience} priorities.`, tag: "Aligned" }
+            ]
+          } : {}),
+          visualDirection: "Balanced dual-column layout pairing key execution takeaways with contextual architecture imagery.",
+          speakerNotes: `Slide ${slideNum} explores practical rollout mechanics and risk safeguards tailored for ${pptAudience}.`
+        };
+      });
+
+      const fallbackSlides = [...baseFallbackSlides, ...extraTemplates].slice(0, pptSlideCount).map((s, i) => ({
+        ...s,
+        slideNumber: i + 1,
+      }));
+
+      setFailedSlideImages({});
       setPptDeck({
         topic: pptTopic,
         targetAudience: pptAudience,
         overview: `A strategic presentation blueprint detailing high-velocity execution, autonomous pipelines, and transformative outcomes for ${pptTopic}.`,
         theme: pptTheme,
-        slides: [
-          {
-            slideNumber: 1,
-            layout: "title",
-            tag: "EXECUTIVE BRIEFING 2026",
-            title: pptTopic,
-            subtitle: `Architectural Blueprint & Strategic Execution for ${pptAudience}`,
-            contextSummary: `High-level operational briefing introducing autonomous intelligence pipelines designed to accelerate ${pptTopic} with sub-250ms latency.`,
-            imageUrl: "https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "High-Performance Neural Silicon & Hardware Acceleration",
-            bullets: [
-              "Transitioning from manual oversight to deterministic autonomous agent swarms",
-              "Real-time multimodal speech & computer vision execution pipelines",
-              "Delivering 10x ROI with sub-250ms latency SLAs"
-            ],
-            visualDirection: "Minimal dark canvas with glowing amber typography, subtle grid lines, and high-contrast title typography.",
-            speakerNotes: `Welcome everyone. Today we are presenting the comprehensive strategy for ${pptTopic}, tailored specifically for ${pptAudience}.`
-          },
-          {
-            slideNumber: 2,
-            layout: "metrics_kpi",
-            tag: "PERFORMANCE BENCHMARKS",
-            title: "Measurable Impact & Acceleration",
-            subtitle: "Quantified performance gains achieved through autonomous execution",
-            contextSummary: "Empirical benchmarking across throughput, accuracy, and operational cost, verifying a 10x multiplier over legacy architectures.",
-            imageUrl: "https://images.unsplash.com/photo-1551288049-bebda4e38f71?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "Real-Time Telemetry & Quantitative KPI Performance Matrix",
-            bullets: ["Zero operational downtime", "Deterministic verification gates"],
-            kpis: [
-              { value: "10x", label: "Execution Velocity", change: "+900% YoY", color: "amber" },
-              { value: " sub-250ms", label: "Voice/Vision Latency", change: "Real-time", color: "emerald" },
-              { value: "99.4%", label: "Accuracy Rate", change: "+14.2%", color: "blue" },
-              { value: "68%", label: "Cost Reduction", change: "Immediate", color: "purple" }
-            ],
-            visualDirection: "4-column Bento KPI blocks with luminous top-border highlights, glowing numeric values, and green trend badges.",
-            speakerNotes: "Take a look at these four cornerstone metrics. We are seeing a 10x acceleration in execution speed while dropping latency below 250ms."
-          },
-          {
-            slideNumber: 3,
-            layout: "bento_grid",
-            tag: "ARCHITECTURE PILLARS",
-            title: "Core System Infrastructure",
-            subtitle: "Modular, high-throughput components designed for zero-latency execution",
-            contextSummary: "Modular micro-service architecture separating real-time audio streams, vision frame perception, and deterministic execution.",
-            imageUrl: "https://images.unsplash.com/photo-1526374965328-7f61d4dc18c5?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "Autonomous Code Execution Matrix & Cryptographic Core",
-            bullets: ["Modular micro-services", "Continuous context synchronization"],
-            cards: [
-              { icon: "Zap", heading: "Real-Time Voice Engine", description: "Bi-directional WebSocket audio streaming with pitch-adaptive Web Audio processing.", tag: "Sub-200ms" },
-              { icon: "Layers", heading: "Visual Perception Matrix", description: "Sharp 1080p frame sampling with OCR, code understanding, and UI inspection.", tag: "Multimodal" },
-              { icon: "BarChart3", heading: "Autonomous Task Executor", description: "Deterministic tool orchestration, background browser actions, and live notepad memory.", tag: "Grounded" }
-            ],
-            visualDirection: "3-column glassmorphic cards with glowing border gradients and Lucide iconography.",
-            speakerNotes: "These three core pillars form the foundation of our autonomous ecosystem, working harmoniously to execute tasks end-to-end."
-          },
-          {
-            slideNumber: 4,
-            layout: "problem_solution",
-            tag: "PARADIGM SHIFT",
-            title: "Legacy Fragmentation vs Autonomous Engine",
-            subtitle: "Comparing traditional manual bottlenecks with unified AI workflows",
-            contextSummary: "Direct comparison between fragile manual workflows and resilient agentic execution pipelines with continuous state synchronization.",
-            imageUrl: "https://images.unsplash.com/photo-1451187580459-43490279c0fa?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "Distributed Cloud Infrastructure & Global Latency Mesh",
-            bullets: ["Eliminating manual context handoffs"],
-            comparison: {
-              leftHeading: "Legacy Manual Workflow",
-              leftItems: [
-                "Disjointed tools requiring constant human switching",
-                "High latency (>10s) and manual data entry errors",
-                "Linear scaling costs with severe burnout risks",
-                "Fragmented context lost across disparate tabs"
-              ],
-              rightHeading: "NEXA Autonomous Ecosystem",
-              rightItems: [
-                "Unified bi-directional voice + vision + live execution",
-                "Sub-250ms instantaneous answers with tool grounding",
-                "Zero marginal cost per workflow step with infinite scale",
-                "Continuous persistent dialogue memory across sessions"
-              ]
-            },
-            visualDirection: "High-contrast split screen: muted red/slate on left, luminous amber/emerald on right.",
-            speakerNotes: "Notice the clear contrast. On the left is the manual friction holding teams back; on the right is our instantaneous autonomous pipeline."
-          },
-          {
-            slideNumber: 5,
-            layout: "timeline_roadmap",
-            tag: "EXECUTION ROADMAP",
-            title: "Phased Deployment & Milestones",
-            subtitle: "Strategic step-by-step rollout ensuring zero downtime",
-            contextSummary: "Four-phase progressive rollout roadmap prioritizing stability, latency optimization, and enterprise swarm governance.",
-            imageUrl: "https://images.unsplash.com/photo-1531482615713-2afd69097998?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "Strategic Enterprise Alignment & Executive Leadership Review",
-            bullets: ["Predictable sprint milestones"],
-            timeline: [
-              { step: "Phase 1", title: "Architecture & Memory", desc: "Core bi-directional stream setup & persistent dialogue caching", status: "completed" },
-              { step: "Phase 2", title: "Tool & Studio Binding", desc: "Live PPT, Thumbnail, Document, and Web generator integration", status: "completed" },
-              { step: "Phase 3", title: "Optimization & SLAs", desc: "Sub-200ms audio buffer pruning & instant topic shifting", status: "in_progress" },
-              { step: "Phase 4", title: "Global Autonomous Scale", desc: "Multi-agent swarm execution across enterprise workflows", status: "upcoming" }
-            ],
-            visualDirection: "Horizontal timeline ribbon with glowing nodes, status pills, and connected gradient track.",
-            speakerNotes: "Here is our execution roadmap. Phases 1 and 2 are fully operational, and we are currently finalizing Phase 3 latency optimizations."
-          },
-          {
-            slideNumber: 6,
-            layout: "quote_highlight",
-            tag: "FOUNDATIONAL PRINCIPLE",
-            title: "The Future of Human-AI Collaboration",
-            subtitle: "Unlocking unprecedented creative and technical velocity",
-            contextSummary: "Philosophical foundation emphasizing human agency and creative acceleration over replacement.",
-            imageUrl: "https://images.unsplash.com/photo-1504384308090-c894fdcc538d?auto=format&fit=crop&w=1200&q=80",
-            imageCaption: "High-Velocity Engineering Lab & Autonomous Deployment Pipeline",
-            bullets: ["Empowering human creators with instant execution"],
-            quote: {
-              text: "Autonomous AI is not about replacing human creativity; it's about eliminating the friction between a creator's imagination and reality.",
-              author: "Bhavik",
-              role: "Lead Creator & AI Architect"
-            },
-            visualDirection: "Centrally framed elegant quote card with large amber quotation marks and author badge.",
-            speakerNotes: "To close this section, this quote captures our fundamental mission: empowering creators to build without boundaries."
-          }
-        ]
+        slides: fallbackSlides
       });
       setCurrentSlideIndex(0);
       onContextSync?.(
         "ppt",
         pptTopic,
-        `Target Audience: ${pptAudience}, 6 Slides structured layout, Theme: ${pptTheme}`
+        `Target Audience: ${pptAudience}, ${fallbackSlides.length} Slides structured layout, Theme: ${pptTheme}`
       );
     } finally {
       setIsGenerating(false);
@@ -470,8 +671,9 @@ Return STRICT JSON with schema:
         config: { responseMimeType: "application/json" }
       });
 
-      const parsed = JSON.parse(response.text || "{}");
-      if (parsed.concepts && parsed.concepts.length > 0) {
+      const parsed = extractJsonFromText<any>(response.text, {});
+      if (Array.isArray(parsed.concepts) && parsed.concepts.length > 0) {
+        setStudioNotice(null);
         setThumbConcepts(parsed.concepts);
         setSelectedConceptIndex(0);
 
@@ -481,9 +683,12 @@ Return STRICT JSON with schema:
           thumbTopic,
           `Genre: ${thumbGenre}, Concepts: ${parsed.concepts.length}, Top Hook: "${top.hook}" (FOMO: ${top.fomoAngle}), Expression: ${top.expressionType}, Elements: 3-layer composite (Subject + Proof Graphic + 3D Text Overlay), No Face-Swap guaranteed`
         );
+      } else {
+        throw new Error("Empty thumbnail concepts returned");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Thumbnail error:", e);
+      setStudioNotice(`Thumbnail concept AI failed (${e?.message || "API error"}); loaded fallback concepts so you can keep working or retry.`);
       setThumbConcepts([
         {
           id: "concept-1",
@@ -615,41 +820,39 @@ Return STRICT JSON with schema:
     }
   };
 
-  // Enhance custom prompt with Gemini AI
+  // Enhance custom prompt with ChatGPT/Gemini Studio prompt director
   const handleEnhancePromptWithGemini = async () => {
     if (!customAiPrompt.trim()) return;
     setIsEnhancingPrompt(true);
+    setAiImageError(null);
     try {
       const ai = getGeminiClient();
       if (!ai) throw new Error("AI client not available");
 
-      const promptDirective = `You are a World-Class Lead Creative Director and Elite Prompt Engineer for Midjourney v6, ChatGPT (DALL-E 3), and Gemini Imagen 3 specializing in viral, ultra-high-CTR, high-tech YouTube thumbnails.
-Rewrite and elevate this user prompt into an ultra-high-tech, 8K photorealistic masterpiece prompt:
+      const promptDirective =
+        studioGenMode === "thumbnail"
+          ? `You are a World-Class Creative Director and Prompt Engineer (ChatGPT / Gemini Studio quality) specializing in viral YouTube thumbnails (${imageAspectRatio}).
+Rewrite and elevate this prompt into a sharp, dramatic, high-CTR visual scene:
 "${customAiPrompt}"
-
-MANDATORY ENHANCEMENT CRITERIA:
-1. Cinematic 8K photorealism, Octane render 3D, ray-traced reflections, dark futuristic cyberpunk atmosphere.
-2. 3-point high-contrast lighting: electric cyan highlights, burning neon amber rim-lighting, deep purple rim.
-3. Volumetric smoke, anamorphic lens flare, sharp depth of field (f/1.8).
-4. Authentic human subject with genuine, high-voltage facial expression (shocked mouth agape or intense focus stare), 0% face distortion.
-5. Floating 3D holographic neural circuits, glowing green exponential analytics graph (+940% gain), and high-voltage 3D text overlay with red urgency badge.
-6. 16:9 widescreen composition with visual hierarchy tailored for instant viewer attention.
-Return ONLY the raw prompt text string with zero conversational fluff, quotes, or markdown wrappers.`;
+Include crisp lighting, expressive human focal subject (if applicable), clean foreground/background separation, depth of field, and clear bold visual hooks. Return ONLY the refined prompt string.`
+          : `You are a World-Class Creative Director and Prompt Engineer (ChatGPT DALL-E / Gemini Studio quality).
+Rewrite and elevate this user prompt into a rich, clear, high-resolution visual generation prompt (${imageAspectRatio}):
+"${customAiPrompt}"
+Preserve the user's exact subject and style while enriching lighting, camera framing, material textures, and visual clarity. Return ONLY the refined prompt string.`;
 
       const response = await ai.models.generateContent({
-        model: GEMINI_MODELS.TEXT_PRIMARY,
+        model: GEMINI_MODELS.TEXT_FAST,
         contents: promptDirective,
       });
 
-      const enhancedText = response.text?.trim();
+      const enhancedText = response.text?.trim().replace(/^["']|["']$/g, "");
       if (enhancedText) {
         setCustomAiPrompt(enhancedText);
+        setLastEnhancedPrompt(enhancedText);
       }
     } catch (err) {
       console.warn("Failed to enhance prompt with Gemini:", err);
-      setCustomAiPrompt((prev) =>
-        `${prev.trim()}, 8k resolution, photorealistic cinematic lighting, electric cyan and amber rim-lighting, 3D holographic neural interface HUD, octane render, volumetric depth of field, 16:9 YouTube thumbnail composition`
-      );
+      setAiImageError("Could not improve prompt right now. Please try again.");
     } finally {
       setIsEnhancingPrompt(false);
     }
@@ -877,85 +1080,78 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
     return canvas.toDataURL("image/png");
   };
 
-  // Generate High-Tech AI Thumbnail Image
+  // Generate Real AI Image or Thumbnail (auto-enhances prompt + calls /api/gemini/image honestly)
   const handleGenerateAiThumbnailImage = async () => {
     if (!customAiPrompt.trim()) return;
     setIsGeneratingAiImage(true);
+    setAiImageError(null);
     try {
-      const ai = getGeminiClient();
-      if (!ai) throw new Error("AI client not available");
+      const referenceImages = uploadedPhotos
+        .slice(0, 3)
+        .filter((p) => Boolean(p.base64))
+        .map((p) => ({
+          data: p.base64,
+          mimeType: p.mimeType || "image/jpeg",
+        }));
 
-      // Prepare multimodal parts with any uploaded reference photos
-      const parts: any[] = [];
-      uploadedPhotos.slice(0, 3).forEach((photo) => {
-        if (photo.base64) {
-          parts.push({
-            inlineData: {
-              data: photo.base64,
-              mimeType: photo.mimeType || "image/jpeg",
-            },
-          });
-        }
+      const targetRatio = studioGenMode === "thumbnail" ? "16:9" : imageAspectRatio;
+      const res = await generateStudioImage({
+        prompt: customAiPrompt,
+        mode: studioGenMode,
+        aspectRatio: targetRatio,
+        autoEnhance: autoEnhancePrompt,
+        referenceImages,
       });
 
-      parts.push({
-        text: `Generate a high-tech YouTube thumbnail: ${customAiPrompt}. Ultra-high resolution, 16:9 aspect ratio, vivid contrast, cinematic lighting, professional digital art, photorealistic.`,
-      });
-
-      let generatedUrl: string | null = null;
-
-      try {
-        const response = await ai.models.generateContent({
-          model: GEMINI_MODELS.IMAGE_GEN,
-          contents: { parts },
-          config: {
-            imageConfig: {
-              aspectRatio: "16:9",
-              imageSize: "1K",
-            },
-          },
-        });
-
-        const candidates = (response as any).candidates;
-        if (candidates && candidates[0]?.content?.parts) {
-          for (const part of candidates[0].content.parts) {
-            if (part.inlineData && part.inlineData.data) {
-              const mime = part.inlineData.mimeType || "image/png";
-              generatedUrl = `data:${mime};base64,${part.inlineData.data}`;
-              break;
-            }
-          }
-        }
-      } catch (imageModelErr) {
-        console.warn("Direct image model not available or quota limit hit, using high-tech canvas generator:", imageModelErr);
+      if (res.enhancedPrompt) {
+        setLastEnhancedPrompt(res.enhancedPrompt);
       }
 
-      if (!generatedUrl) {
-        generatedUrl = await generateHighTechCanvasComposite(
-          customAiPrompt,
-          uploadedPhotos[primaryPhotoIndex]?.dataUrl || uploadedSubjectImage || null
-        );
-      }
-
-      if (generatedUrl) {
-        setGeneratedAiImageUrl(generatedUrl);
+      if (res.ok && res.imageUrl) {
+        setGeneratedAiImageUrl(res.imageUrl);
+        const promptUsed = res.enhancedPrompt || customAiPrompt;
         const newHistoryItem: GeneratedAiImageItem = {
           id: `gen-${Date.now()}`,
-          url: generatedUrl,
-          prompt: customAiPrompt,
+          url: res.imageUrl,
+          prompt: promptUsed,
           timestamp: Date.now(),
         };
         setAiGenerationHistory((prev) => [newHistoryItem, ...prev]);
         onContextSync?.(
           "thumbnail",
-          "High-Tech AI Thumbnail",
-          `Prompt: "${customAiPrompt.slice(0, 80)}...", Generated with ${uploadedPhotos.length} reference photos`
+          studioGenMode === "thumbnail" ? "AI YouTube Thumbnail" : "AI Studio Image",
+          `Prompt: "${promptUsed.slice(0, 80)}...", Ratio: ${targetRatio}, References: ${uploadedPhotos.length}`
+        );
+      } else {
+        setAiImageError(
+          res.error ||
+            "Image synthesis did not succeed on the current API tier. You can copy the improved prompt below."
         );
       }
-    } catch (err) {
-      console.error("Error generating thumbnail image:", err);
+    } catch (err: any) {
+      console.error("Error generating studio image:", err);
+      setAiImageError(err?.message || "Failed to generate AI image.");
     } finally {
       setIsGeneratingAiImage(false);
+    }
+  };
+
+  // Explicit Local 16:9 Graphic Layout Helper (only when user explicitly chooses local mockup)
+  const handleCreateLocalGraphicMockup = async () => {
+    setAiImageError(null);
+    const localUrl = await generateHighTechCanvasComposite(
+      lastEnhancedPrompt || customAiPrompt,
+      uploadedPhotos[primaryPhotoIndex]?.dataUrl || uploadedSubjectImage || null
+    );
+    if (localUrl) {
+      setGeneratedAiImageUrl(localUrl);
+      const newHistoryItem: GeneratedAiImageItem = {
+        id: `local-${Date.now()}`,
+        url: localUrl,
+        prompt: customAiPrompt,
+        timestamp: Date.now(),
+      };
+      setAiGenerationHistory((prev) => [newHistoryItem, ...prev]);
     }
   };
 
@@ -1423,31 +1619,39 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
     link.click();
   };
 
+  const escapeHtml = (unsafe: string | undefined | null): string =>
+    String(unsafe || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
   // Download Standalone Interactive HTML Presentation with Images, Context & Structured Layouts
   const exportPptAsHtml = () => {
     if (!pptDeck) return;
+    const t = activeSlideTheme;
     const htmlContent = `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${pptDeck.topic} - Presentation Deck</title>
+  <title>${escapeHtml(pptDeck.topic)} - Presentation Deck</title>
   <script src="https://cdn.tailwindcss.com"></script>
-  <script src="https://unpkg.com/lucide@latest"></script>
   <style>
-    body { background-color: #06080e; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; }
+    body { background-color: ${t.htmlBodyBg}; color: ${t.htmlBodyText}; font-family: system-ui, -apple-system, sans-serif; }
     .slide-container { min-height: calc(100vh - 150px); display: none; }
     .slide-container.active { display: flex; }
   </style>
 </head>
-<body class="flex flex-col justify-between min-h-screen bg-[#06080e] text-slate-100">
-  <header class="p-6 flex justify-between items-center border-b border-white/10 bg-black/60 backdrop-blur-md sticky top-0 z-50">
+<body class="flex flex-col justify-between min-h-screen" style="background-color:${t.htmlBodyBg};color:${t.htmlBodyText}">
+  <header class="p-6 flex flex-wrap gap-3 justify-between items-center border-b border-white/10 bg-black/60 backdrop-blur-md sticky top-0 z-50">
     <div class="flex items-center gap-3">
-      <span class="px-3 py-1 rounded bg-amber-500 text-black font-extrabold text-xs tracking-wider">NEXA DECK</span>
-      <span class="text-sm font-bold text-white">${pptDeck.topic}</span>
+      <span class="px-3 py-1 rounded font-extrabold text-xs tracking-wider" style="background:${t.htmlAccentHex};color:${t.htmlAccentTextHex}">NEXA DECK</span>
+      <span class="text-sm font-bold text-white">${escapeHtml(pptDeck.topic)}</span>
     </div>
     <div class="flex items-center gap-4">
-      <span class="text-xs text-amber-400 font-mono font-bold" id="slide-indicator">Slide 1 of ${pptDeck.slides.length}</span>
+      <span class="text-xs font-mono font-bold" style="color:${t.htmlAccentHex}" id="slide-indicator">Slide 1 of ${pptDeck.slides.length}</span>
     </div>
   </header>
 
@@ -1457,41 +1661,36 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
       return `
       <div id="slide-${idx}" class="slide-container flex-col justify-between w-full ${idx === 0 ? 'active' : ''}">
         <div>
-          <!-- Tag & Title -->
-          <span class="text-xs font-mono text-amber-400 uppercase tracking-widest font-bold mb-2 block">${s.tag || `SLIDE ${idx + 1}`}</span>
-          <h1 class="text-3xl sm:text-5xl font-black text-white mb-2 tracking-tight">${s.title}</h1>
-          ${s.subtitle ? `<p class="text-base sm:text-lg text-amber-300/90 font-medium mb-4">${s.subtitle}</p>` : ''}
-          
-          <!-- Clear Strategic Context Summary -->
-          <div class="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 mb-6 flex items-start gap-3">
-            <span class="text-amber-400 font-bold text-lg leading-none">💡</span>
+          <span class="text-xs font-mono uppercase tracking-widest font-bold mb-2 block" style="color:${t.htmlAccentHex}">${escapeHtml(s.tag || `SLIDE ${idx + 1}`)}</span>
+          <h1 class="text-3xl sm:text-5xl font-black text-white mb-2 tracking-tight">${escapeHtml(s.title)}</h1>
+          ${s.subtitle ? `<p class="text-base sm:text-lg font-medium mb-4" style="color:${t.htmlAccentHex}">${escapeHtml(s.subtitle)}</p>` : ''}
+
+          <div class="p-4 rounded-xl border mb-6 flex items-start gap-3" style="background:rgba(255,255,255,0.04);border-color:${t.htmlAccentHex}55">
             <div>
-              <span class="text-[11px] font-mono uppercase tracking-wider text-amber-400 font-bold block">Strategic Objective & Context</span>
-              <p class="text-xs sm:text-sm text-slate-200 mt-1 leading-relaxed">${s.contextSummary || `Comprehensive strategic framework establishing operational objectives and competitive advantages for ${s.title}.`}</p>
+              <span class="text-[11px] font-mono uppercase tracking-wider font-bold block" style="color:${t.htmlAccentHex}">Strategic Objective &amp; Context</span>
+              <p class="text-xs sm:text-sm text-slate-200 mt-1 leading-relaxed">${escapeHtml(s.contextSummary || `Comprehensive strategic framework establishing operational objectives and competitive advantages for ${s.title}.`)}</p>
             </div>
           </div>
 
-          <!-- Structured Contextual Visual / Diagram Card -->
           <div class="grid grid-cols-1 md:grid-cols-12 gap-6 my-6 bg-white/[0.02] border border-white/10 rounded-2xl overflow-hidden p-2 sm:p-4 items-center">
-            <div class="md:col-span-6 h-56 rounded-xl overflow-hidden relative">
-              <img src="${s.imageUrl || vis.url}" alt="${s.title}" class="w-full h-full object-cover" />
-              <span class="absolute bottom-2 left-2 px-2.5 py-1 rounded bg-black/80 text-[10px] font-mono text-amber-400 border border-white/10 font-bold">RELEVANT CONTEXTUAL VISUAL</span>
+            <div class="md:col-span-6 h-56 rounded-xl overflow-hidden relative bg-black/50 flex items-center justify-center">
+              <img src="${escapeHtml(s.imageUrl || vis.url)}" alt="${escapeHtml(s.title)}" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex';" class="w-full h-full object-cover" />
+              <div style="display:none" class="w-full h-full items-center justify-center p-4 text-center text-xs text-slate-300 font-mono">${escapeHtml(s.imageCaption || vis.caption)}</div>
             </div>
             <div class="md:col-span-6 p-4 space-y-3">
-              <span class="text-xs font-mono text-slate-400 uppercase tracking-wider block">Visual Architecture & Model Directive</span>
-              <p class="text-xs sm:text-sm text-slate-200 font-medium">${s.imageCaption || vis.caption}</p>
-              <p class="text-xs text-amber-300 italic">"${s.visualDirection}"</p>
+              <span class="text-xs font-mono text-slate-400 uppercase tracking-wider block">Visual Architecture</span>
+              <p class="text-xs sm:text-sm text-slate-200 font-medium">${escapeHtml(s.imageCaption || vis.caption)}</p>
+              ${s.visualDirection ? `<p class="text-xs italic" style="color:${t.htmlAccentHex}">"${escapeHtml(s.visualDirection)}"</p>` : ''}
             </div>
           </div>
 
-          <!-- Structured Layouts -->
           ${s.kpis && s.kpis.length > 0 ? `
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4">
               ${s.kpis.map(k => `
-                <div class="p-4 rounded-xl bg-white/5 border border-amber-500/20">
-                  <div class="text-2xl font-black text-amber-400">${k.value}</div>
-                  <div class="text-xs text-slate-300 mt-1">${k.label}</div>
-                  ${k.change ? `<span class="inline-block text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded mt-1">${k.change}</span>` : ''}
+                <div class="p-4 rounded-xl bg-white/5 border border-white/15">
+                  <div class="text-2xl font-black" style="color:${t.htmlAccentHex}">${escapeHtml(k.value)}</div>
+                  <div class="text-xs text-slate-300 mt-1">${escapeHtml(k.label)}</div>
+                  ${k.change ? `<span class="inline-block text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded mt-1">${escapeHtml(k.change)}</span>` : ''}
                 </div>
               `).join('')}
             </div>
@@ -1501,9 +1700,9 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 my-4">
               ${s.cards.map(c => `
                 <div class="p-4 rounded-xl bg-white/5 border border-white/10">
-                  <span class="text-[9px] font-mono uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">${c.tag || 'Pillar'}</span>
-                  <h4 class="text-sm font-bold text-white mt-2">${c.heading}</h4>
-                  <p class="text-xs text-slate-300 mt-1">${c.description}</p>
+                  <span class="text-[9px] font-mono uppercase px-2 py-0.5 rounded font-bold" style="background:${t.htmlAccentHex}25;color:${t.htmlAccentHex}">${escapeHtml(c.tag || 'Pillar')}</span>
+                  <h4 class="text-sm font-bold text-white mt-2">${escapeHtml(c.heading)}</h4>
+                  <p class="text-xs text-slate-300 mt-1">${escapeHtml(c.description)}</p>
                 </div>
               `).join('')}
             </div>
@@ -1512,41 +1711,61 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
           ${s.comparison ? `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 my-4">
               <div class="p-4 rounded-xl bg-rose-500/5 border border-rose-500/20">
-                <h4 class="text-xs font-bold text-rose-400 uppercase mb-2">${s.comparison.leftHeading}</h4>
-                <ul class="space-y-1.5">${s.comparison.leftItems.map(i => `<li class="text-xs text-slate-300">✕ ${i}</li>`).join('')}</ul>
+                <h4 class="text-xs font-bold text-rose-400 uppercase mb-2">${escapeHtml(s.comparison.leftHeading)}</h4>
+                <ul class="space-y-1.5">${s.comparison.leftItems.map(i => `<li class="text-xs text-slate-300">✕ ${escapeHtml(i)}</li>`).join('')}</ul>
               </div>
               <div class="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
-                <h4 class="text-xs font-bold text-emerald-400 uppercase mb-2">${s.comparison.rightHeading}</h4>
-                <ul class="space-y-1.5">${s.comparison.rightItems.map(i => `<li class="text-xs text-slate-200">✓ ${i}</li>`).join('')}</ul>
+                <h4 class="text-xs font-bold text-emerald-400 uppercase mb-2">${escapeHtml(s.comparison.rightHeading)}</h4>
+                <ul class="space-y-1.5">${s.comparison.rightItems.map(i => `<li class="text-xs text-slate-200">✓ ${escapeHtml(i)}</li>`).join('')}</ul>
               </div>
             </div>
           ` : ''}
 
-          <!-- Bullets -->
+          ${s.timeline && s.timeline.length > 0 ? `
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-3 my-4">
+              ${s.timeline.map(step => `
+                <div class="p-4 rounded-xl bg-white/5 border border-white/10">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="text-[10px] font-mono font-bold" style="color:${t.htmlAccentHex}">${escapeHtml(step.step)}</span>
+                    ${step.status ? `<span class="text-[9px] font-mono uppercase text-slate-400">${escapeHtml(step.status.replace('_', ' '))}</span>` : ''}
+                  </div>
+                  <h4 class="text-xs font-bold text-white mt-1">${escapeHtml(step.title)}</h4>
+                  <p class="text-[11px] text-slate-300 mt-1">${escapeHtml(step.desc)}</p>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+
+          ${s.quote ? `
+            <div class="p-5 my-4 rounded-xl border text-center" style="background:${t.htmlAccentHex}15;border-color:${t.htmlAccentHex}45">
+              <p class="text-sm sm:text-base font-semibold text-white italic">"${escapeHtml(s.quote.text)}"</p>
+              <div class="mt-3 text-xs font-bold" style="color:${t.htmlAccentHex}">— ${escapeHtml(s.quote.author)} <span class="text-slate-400 font-normal">· ${escapeHtml(s.quote.role)}</span></div>
+            </div>
+          ` : ''}
+
           ${s.bullets && s.bullets.length > 0 ? `
             <div class="p-4 rounded-xl bg-white/[0.03] border border-white/10 my-4">
               <h4 class="text-xs font-mono text-slate-400 uppercase tracking-wider mb-2">Core Strategic Takeaways</h4>
               <ul class="space-y-2">
-                ${s.bullets.map(b => `<li class="text-xs sm:text-sm text-slate-200 flex items-start gap-2"><span class="w-1.5 h-1.5 rounded-full bg-amber-400 mt-2 shrink-0"></span><span>${b}</span></li>`).join('')}
+                ${s.bullets.map(b => `<li class="text-xs sm:text-sm text-slate-200 flex items-start gap-2"><span class="w-1.5 h-1.5 rounded-full mt-2 shrink-0" style="background:${t.htmlAccentHex}"></span><span>${escapeHtml(b)}</span></li>`).join('')}
               </ul>
             </div>
           ` : ''}
         </div>
 
-        <!-- Speaker Script Drawer -->
         <div class="p-4 mt-6 bg-black/60 rounded-xl border border-white/10">
-          <span class="text-[10px] font-mono text-amber-400 font-bold block mb-1">PRESENTER SCRIPT:</span>
-          <p class="text-xs text-slate-300 italic leading-relaxed">"${s.speakerNotes}"</p>
+          <span class="text-[10px] font-mono font-bold block mb-1" style="color:${t.htmlAccentHex}">PRESENTER SCRIPT:</span>
+          <p class="text-xs text-slate-300 italic leading-relaxed">"${escapeHtml(s.speakerNotes)}"</p>
         </div>
       </div>
       `;
     }).join('')}
   </main>
 
-  <footer class="p-6 border-t border-white/10 flex justify-between items-center bg-black/60 sticky bottom-0">
+  <footer class="p-6 border-t border-white/10 flex flex-wrap gap-3 justify-between items-center bg-black/60 sticky bottom-0">
     <button onclick="prevSlide()" class="px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-semibold">Previous Slide (←)</button>
-    <div class="text-xs text-slate-400 font-mono">Use Left/Right arrow keys to present</div>
-    <button onclick="nextSlide()" class="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-extrabold">Next Slide (→)</button>
+    <div class="text-xs text-slate-400 font-mono">Use Left/Right arrow keys or Spacebar to present</div>
+    <button onclick="nextSlide()" class="px-5 py-2.5 rounded-xl text-xs font-extrabold" style="background:${t.htmlAccentHex};color:${t.htmlAccentTextHex}">Next Slide (→)</button>
   </footer>
 
   <script>
@@ -1565,18 +1784,45 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
       if (currentSlide > 0) { currentSlide--; showSlide(currentSlide); }
     }
     window.addEventListener('keydown', e => {
-      if (e.key === 'ArrowRight' || e.key === 'Space') nextSlide();
-      if (e.key === 'ArrowLeft') prevSlide();
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === ' ' || e.code === 'Space') {
+        e.preventDefault();
+        nextSlide();
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        prevSlide();
+      }
     });
   </script>
 </body>
 </html>`;
 
     const blob = new Blob([htmlContent], { type: "text/html" });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = `${pptDeck.topic.toLowerCase().replace(/[^a-z0-9]/g, "-")}-deck.html`;
     link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+
+  // Safe image loader for PPTX so blocked CORS/external URLs never break download
+  const fetchImageDataUriSafe = async (url: string): Promise<string | null> => {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(url, { signal: controller.signal, mode: "cors" });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const blob = await res.blob();
+      return await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(typeof reader.result === "string" ? reader.result : null);
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return null;
+    }
   };
 
   // Generate and Download Real PowerPoint .pptx File using pptxgenjs
@@ -1589,10 +1835,18 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
       pres.author = "Bhavik / NEXA AI";
       pres.company = "NEXA Autonomous Lab";
       pres.title = pptDeck.topic;
+      const t = activeSlideTheme;
+
+      const resolvedImages = await Promise.all(
+        pptDeck.slides.map((slideData, idx) => {
+          const vis = getSlideVisual(slideData, idx);
+          return vis?.url ? fetchImageDataUriSafe(vis.url) : Promise.resolve(null);
+        })
+      );
 
       pptDeck.slides.forEach((slideData, idx) => {
         const slide = pres.addSlide();
-        slide.background = { color: "0B0F19" };
+        slide.background = { color: t.pptxBg };
 
         // Accent Header Tag
         slide.addText((slideData.tag || `SLIDE ${idx + 1}`).toUpperCase(), {
@@ -1601,7 +1855,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
           w: 8.0,
           h: 0.3,
           fontSize: 11,
-          color: "F59E0B",
+          color: t.pptxAccent,
           bold: true,
           fontFace: "Arial",
         });
@@ -1613,7 +1867,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
           w: 11.5,
           h: 0.7,
           fontSize: 24,
-          color: "FFFFFF",
+          color: t.pptxText,
           bold: true,
           fontFace: "Arial",
         });
@@ -1626,7 +1880,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
             w: 11.5,
             h: 0.4,
             fontSize: 13,
-            color: "94A3B8",
+            color: t.pptxMuted,
             fontFace: "Arial",
           });
         }
@@ -1638,8 +1892,8 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
             y: 1.95,
             w: 11.7,
             h: 0.55,
-            fill: { color: "131B2E" },
-            line: { color: "F59E0B", width: 1 },
+            fill: { color: t.pptxSurface },
+            line: { color: t.pptxAccent, width: 1 },
             rectRadius: 0.05,
           });
           slide.addText(`STRATEGIC CONTEXT: ${slideData.contextSummary}`, {
@@ -1648,17 +1902,16 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
             w: 11.4,
             h: 0.45,
             fontSize: 10,
-            color: "CBD5E1",
+            color: t.pptxText,
             italic: true,
           });
         }
 
         const contentY = slideData.contextSummary ? 2.75 : 2.15;
 
-        // Render based on slide layout
-        if (slideData.layout === "metrics_kpi" && slideData.kpis && slideData.kpis.length > 0) {
+        if (slideData.kpis && slideData.kpis.length > 0) {
           const kpis = slideData.kpis.slice(0, 4);
-          const cardW = 2.6;
+          const cardW = (11.7 - (kpis.length - 1) * 0.3) / kpis.length;
           const gap = 0.3;
           kpis.forEach((kpi, kIdx) => {
             const kX = 0.8 + kIdx * (cardW + gap);
@@ -1667,8 +1920,8 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
               y: contentY,
               w: cardW,
               h: 3.2,
-              fill: { color: "111827" },
-              line: { color: "38BDF8", width: 1 },
+              fill: { color: t.pptxSurface },
+              line: { color: t.pptxSecondary, width: 1 },
               rectRadius: 0.1,
             });
             slide.addText(kpi.value, {
@@ -1676,9 +1929,9 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
               y: contentY + 0.35,
               w: cardW - 0.3,
               h: 0.9,
-              fontSize: 28,
+              fontSize: 26,
               bold: true,
-              color: "38BDF8",
+              color: t.pptxAccent,
               align: "center",
             });
             slide.addText(kpi.label, {
@@ -1688,7 +1941,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
               h: 0.8,
               fontSize: 12,
               bold: true,
-              color: "E2E8F0",
+              color: t.pptxText,
               align: "center",
             });
             if (kpi.change) {
@@ -1706,8 +1959,8 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
           });
         } else if (slideData.cards && slideData.cards.length > 0) {
           const cards = slideData.cards.slice(0, 3);
-          const cardW = 3.6;
-          const gap = 0.4;
+          const cardW = (11.7 - (cards.length - 1) * 0.35) / cards.length;
+          const gap = 0.35;
           cards.forEach((card, cIdx) => {
             const cX = 0.8 + cIdx * (cardW + gap);
             slide.addShape(pres.ShapeType.roundRect, {
@@ -1715,8 +1968,8 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
               y: contentY,
               w: cardW,
               h: 3.2,
-              fill: { color: "111827" },
-              line: { color: "F59E0B", width: 1 },
+              fill: { color: t.pptxSurface },
+              line: { color: t.pptxAccent, width: 1 },
               rectRadius: 0.1,
             });
             slide.addText(card.heading || "", {
@@ -1726,35 +1979,160 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
               h: 0.6,
               fontSize: 14,
               bold: true,
-              color: "F59E0B",
+              color: t.pptxAccent,
             });
             slide.addText(card.description || "", {
               x: cX + 0.2,
               y: contentY + 0.95,
               w: cardW - 0.4,
-              h: 1.8,
+              h: 1.9,
               fontSize: 11,
-              color: "CBD5E1",
+              color: t.pptxText,
             });
           });
+        } else if (slideData.comparison) {
+          const colW = 5.65;
+          slide.addShape(pres.ShapeType.roundRect, {
+            x: 0.8,
+            y: contentY,
+            w: colW,
+            h: 3.4,
+            fill: { color: "26111B" },
+            line: { color: "F43F5E", width: 1 },
+            rectRadius: 0.1,
+          });
+          slide.addText(slideData.comparison.leftHeading || "Legacy Friction", {
+            x: 1.0,
+            y: contentY + 0.2,
+            w: colW - 0.4,
+            h: 0.45,
+            fontSize: 13,
+            bold: true,
+            color: "FB7185",
+          });
+          slide.addText(
+            (slideData.comparison.leftItems || []).map((item) => ({
+              text: `✕ ${item}\n`,
+              options: { fontSize: 11, color: "E2E8F0" },
+            })),
+            { x: 1.0, y: contentY + 0.75, w: colW - 0.4, h: 2.4 }
+          );
+
+          slide.addShape(pres.ShapeType.roundRect, {
+            x: 6.85,
+            y: contentY,
+            w: colW,
+            h: 3.4,
+            fill: { color: "0B241D" },
+            line: { color: "10B981", width: 1 },
+            rectRadius: 0.1,
+          });
+          slide.addText(slideData.comparison.rightHeading || "Target Solution", {
+            x: 7.05,
+            y: contentY + 0.2,
+            w: colW - 0.4,
+            h: 0.45,
+            fontSize: 13,
+            bold: true,
+            color: "34D399",
+          });
+          slide.addText(
+            (slideData.comparison.rightItems || []).map((item) => ({
+              text: `✓ ${item}\n`,
+              options: { fontSize: 11, color: "F0FDF4" },
+            })),
+            { x: 7.05, y: contentY + 0.75, w: colW - 0.4, h: 2.4 }
+          );
+        } else if (slideData.timeline && slideData.timeline.length > 0) {
+          const steps = slideData.timeline.slice(0, 4);
+          const stepW = (11.7 - (steps.length - 1) * 0.25) / steps.length;
+          steps.forEach((step, sIdx) => {
+            const sX = 0.8 + sIdx * (stepW + 0.25);
+            slide.addShape(pres.ShapeType.roundRect, {
+              x: sX,
+              y: contentY,
+              w: stepW,
+              h: 3.3,
+              fill: { color: t.pptxSurface },
+              line: { color: t.pptxAccent, width: 1 },
+              rectRadius: 0.1,
+            });
+            slide.addText(`${step.step}${step.status ? ` · ${step.status.replace('_', ' ').toUpperCase()}` : ''}`, {
+              x: sX + 0.18,
+              y: contentY + 0.25,
+              w: stepW - 0.36,
+              h: 0.35,
+              fontSize: 10,
+              bold: true,
+              color: t.pptxAccent,
+            });
+            slide.addText(step.title || "", {
+              x: sX + 0.18,
+              y: contentY + 0.65,
+              w: stepW - 0.36,
+              h: 0.55,
+              fontSize: 13,
+              bold: true,
+              color: t.pptxText,
+            });
+            slide.addText(step.desc || "", {
+              x: sX + 0.18,
+              y: contentY + 1.25,
+              w: stepW - 0.36,
+              h: 1.8,
+              fontSize: 10,
+              color: t.pptxMuted,
+            });
+          });
+        } else if (slideData.quote) {
+          slide.addShape(pres.ShapeType.roundRect, {
+            x: 1.0,
+            y: contentY + 0.2,
+            w: 11.3,
+            h: 2.8,
+            fill: { color: t.pptxSurface },
+            line: { color: t.pptxAccent, width: 1.5 },
+            rectRadius: 0.12,
+          });
+          slide.addText(`"${slideData.quote.text}"`, {
+            x: 1.4,
+            y: contentY + 0.55,
+            w: 10.5,
+            h: 1.5,
+            fontSize: 18,
+            italic: true,
+            bold: true,
+            color: t.pptxText,
+            align: "center",
+          });
+          slide.addText(`— ${slideData.quote.author}${slideData.quote.role ? `, ${slideData.quote.role}` : ''}`, {
+            x: 1.4,
+            y: contentY + 2.15,
+            w: 10.5,
+            h: 0.45,
+            fontSize: 12,
+            bold: true,
+            color: t.pptxAccent,
+            align: "center",
+          });
         } else if (slideData.bullets && slideData.bullets.length > 0) {
+          const dataImg = resolvedImages[idx];
           const bulletTexts = slideData.bullets.map(b => ({
             text: b + "\n",
-            options: { bullet: true, fontSize: 13, color: "E2E8F0" }
+            options: { bullet: true, fontSize: 13, color: t.pptxText }
           }));
           slide.addText(bulletTexts, {
             x: 0.8,
             y: contentY,
-            w: 7.8,
+            w: dataImg ? 7.8 : 11.5,
             h: 3.3,
           });
 
-          // Side visual preview
           const visual = getSlideVisual(slideData, idx);
-          if (visual?.url) {
+          if (dataImg) {
             try {
               slide.addImage({
-                path: visual.url,
+                data: dataImg,
                 x: 8.9,
                 y: contentY,
                 w: 3.6,
@@ -1766,7 +2144,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
                 w: 3.6,
                 h: 0.4,
                 fontSize: 8,
-                color: "94A3B8",
+                color: t.pptxMuted,
                 italic: true,
               });
             } catch (imgErr) {
@@ -1774,30 +2152,27 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
             }
           }
         } else {
-          // Fallback text
           slide.addText(slideData.contextSummary || slideData.subtitle || "", {
             x: 0.8,
             y: contentY,
             w: 11.5,
             h: 3.5,
             fontSize: 14,
-            color: "E2E8F0",
+            color: t.pptxText,
           });
         }
 
-        // Speaker notes in PPTX notes section
         if (slideData.speakerNotes) {
           slide.addNotes(slideData.speakerNotes);
         }
 
-        // Footer
         slide.addText("BHAVIK // NEXA AUTONOMOUS PRESENTATION", {
           x: 0.8,
           y: 7.0,
           w: 8.0,
           h: 0.3,
           fontSize: 8,
-          color: "475569",
+          color: t.pptxMuted,
         });
         slide.addText(`SLIDE ${idx + 1} / ${pptDeck.slides.length}`, {
           x: 9.5,
@@ -1805,7 +2180,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
           w: 3.0,
           h: 0.3,
           fontSize: 8,
-          color: "475569",
+          color: t.pptxMuted,
           align: "right",
         });
       });
@@ -1822,6 +2197,7 @@ Return ONLY the raw prompt text string with zero conversational fluff, quotes, o
   // 3. Generate Website
   const handleGenerateWebsite = async () => {
     setIsGenerating(true);
+    setStudioNotice(null);
     try {
       const ai = getGeminiClient();
       if (!ai) throw new Error("API key not configured");
@@ -1837,10 +2213,12 @@ Return ONLY valid HTML code from <!DOCTYPE html> to </html> without markdown wra
 
       let raw = response.text || "";
       raw = raw.replace(/```html/gi, "").replace(/```/g, "").trim();
+      if (!raw) throw new Error("Empty HTML returned");
       setWebHtml(raw);
       onContextSync?.("website", webPrompt, "Standalone responsive landing page generated with hero, features, and modern tech styling.");
-    } catch (e) {
+    } catch (e: any) {
       console.error("Website error:", e);
+      setStudioNotice(`Website generation failed (${e?.message || "network or quota error"}); loaded a starter HTML template below.`);
       setWebHtml(`<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1878,6 +2256,7 @@ Return ONLY valid HTML code from <!DOCTYPE html> to </html> without markdown wra
   // 4. Generate Document
   const handleGenerateDoc = async () => {
     setIsGenerating(true);
+    setStudioNotice(null);
     try {
       const ai = getGeminiClient();
       if (!ai) throw new Error("API key not configured");
@@ -1901,13 +2280,16 @@ Return STRICT JSON:
         contents: prompt,
         config: { responseMimeType: "application/json" }
       });
-      const parsed = JSON.parse(response.text || "{}");
-      if (parsed.sections) {
+      const parsed = extractJsonFromText<any>(response.text, {});
+      if (Array.isArray(parsed.sections) && parsed.sections.length > 0) {
         setDocDraft(parsed);
         onContextSync?.("document", docTopic, `Type: ${parsed.type || docType}, Title: ${parsed.title}, Sections: ${parsed.sections.length}, Summary: ${parsed.summary || ''}`);
+      } else {
+        throw new Error("Invalid document structure returned");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Document error:", e);
+      setStudioNotice(`Document generation failed (${e?.message || "API error"}); loaded a starter document below.`);
       setDocDraft({
         type: docType,
         title: docTopic,
@@ -1937,6 +2319,7 @@ Return STRICT JSON:
   // 5. Generate Proposal
   const handleGenerateProposal = async () => {
     setIsGenerating(true);
+    setStudioNotice(null);
     try {
       const ai = getGeminiClient();
       if (!ai) throw new Error("API key not configured");
@@ -1973,13 +2356,16 @@ Return STRICT JSON:
         contents: prompt,
         config: { responseMimeType: "application/json" }
       });
-      const parsed = JSON.parse(response.text || "{}");
-      if (parsed.deliverables) {
+      const parsed = extractJsonFromText<any>(response.text, {});
+      if (Array.isArray(parsed.deliverables) && parsed.deliverables.length > 0) {
         setProposalDraft(parsed);
         onContextSync?.("proposal", propProject, `Client: ${parsed.clientName}, Investment: ${parsed.investmentAmount}, Deliverables: ${parsed.deliverables.length}`);
+      } else {
+        throw new Error("Invalid proposal structure returned");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error("Proposal error:", e);
+      setStudioNotice(`Proposal generation failed (${e?.message || "API error"}); loaded a starter proposal below.`);
       setProposalDraft({
         clientName: propClient,
         projectName: propProject,
@@ -2076,7 +2462,7 @@ Return STRICT JSON:
                       : "text-slate-400 hover:text-white hover:bg-white/5"
                   }`}
                 >
-                  <ImageIcon size={15} /> Thumbnail Strategist (High-CTR)
+                  <ImageIcon size={15} /> AI Image &amp; Thumbnail Studio
                 </button>
 
                 <button
@@ -2116,6 +2502,21 @@ Return STRICT JSON:
 
             {/* Main Content Area */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+              {studioNotice && (
+                <div className="flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                    <span>{studioNotice}</span>
+                  </div>
+                  <button
+                    onClick={() => setStudioNotice(null)}
+                    className="text-amber-300 hover:text-white shrink-0"
+                    title="Dismiss"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
               
               {/* 1. PPT GENERATOR (FULL FORMATTED DECKS) */}
               {activeTab === "ppt" && (
@@ -2170,13 +2571,20 @@ Return STRICT JSON:
                             <label className="text-xs text-slate-300 font-medium">Visual Theme</label>
                             <select
                               value={pptTheme}
-                              onChange={(e) => setPptTheme(e.target.value as any)}
+                              onChange={(e) => {
+                                const nextTheme = e.target.value as PptThemeKey;
+                                setPptTheme(nextTheme);
+                                if (pptDeck) {
+                                  setPptDeck({ ...pptDeck, theme: nextTheme });
+                                }
+                              }}
                               className="w-full mt-1.5 px-2.5 py-1.5 bg-black/60 border border-white/10 rounded-xl text-xs text-white outline-none focus:border-amber-500"
                             >
                               <option value="cyberpunk">Cyberpunk Obsidian</option>
                               <option value="executive">Executive Navy</option>
                               <option value="emerald">Deep Emerald</option>
-                              <option value="sunset">Sunset Quartz</option>
+                              <option value="sunset">Sunset Coral</option>
+                              <option value="quartz">Quartz Violet</option>
                             </select>
                           </div>
                         </div>
@@ -2194,26 +2602,31 @@ Return STRICT JSON:
                   )}
 
                   {/* Right Column: Interactive Deck Viewer & Presenter */}
-                  <div className={`${isFullscreenPresenter ? "col-span-12 h-full" : "lg:col-span-8"} bg-black/70 border border-white/10 rounded-2xl p-4 sm:p-6 flex flex-col justify-between shadow-2xl`}>
-                    {pptDeck && pptDeck.slides.length > 0 ? (
+                  <div className={`${isFullscreenPresenter ? "col-span-12 h-full" : "lg:col-span-8"} bg-black/70 border border-white/10 rounded-2xl p-4 sm:p-6 flex flex-col justify-between shadow-2xl min-h-0`}>
+                    {pptDeck && pptDeck.slides.length > 0 ? (() => {
+                      const safeIndex = Math.min(Math.max(0, currentSlideIndex), pptDeck.slides.length - 1);
+                      const currentSlide = pptDeck.slides[safeIndex];
+                      const slideVis = getSlideVisual(currentSlide, safeIndex);
+                      const imgFailed = Boolean(failedSlideImages[`${safeIndex}-${slideVis.url}`]);
+                      return (
                       <>
-                        <div className="space-y-4">
+                        <div className="space-y-4 flex-1 flex flex-col min-h-0">
                           {/* Slide Header Toolbar */}
-                          <div className="flex items-center justify-between border-b border-white/10 pb-3">
-                            <div className="flex items-center gap-3">
-                              <span className="text-[10px] font-mono uppercase tracking-widest px-2.5 py-1 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                                SLIDE {currentSlideIndex + 1} OF {pptDeck.slides.length}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-3">
+                            <div className="flex items-center gap-2.5 flex-wrap">
+                              <span className={`text-[10px] font-mono uppercase tracking-widest px-2.5 py-1 rounded border ${activeSlideTheme.accentBadgeClass}`}>
+                                SLIDE {safeIndex + 1} OF {pptDeck.slides.length}
                               </span>
                               <span className="text-xs text-slate-400 font-mono hidden sm:inline">
-                                Layout: {pptDeck.slides[currentSlideIndex].layout || "formatted"}
+                                Layout: {currentSlide.layout || "formatted"}
                               </span>
                             </div>
 
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <button
                                 onClick={() => setShowPresenterNotes(!showPresenterNotes)}
                                 className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-all ${
-                                  showPresenterNotes ? "bg-amber-500/20 text-amber-300 border-amber-500/40" : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                                  showPresenterNotes ? activeSlideTheme.accentBadgeClass : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
                                 }`}
                               >
                                 Speaker Notes
@@ -2221,59 +2634,74 @@ Return STRICT JSON:
                               <button
                                 onClick={exportPptAsPptx}
                                 disabled={isExportingPptx}
-                                className="px-3 py-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 text-xs font-semibold flex items-center gap-1.5 border border-amber-500/30 disabled:opacity-50 transition-all shadow-sm"
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border disabled:opacity-50 transition-all shadow-sm ${activeSlideTheme.accentBadgeClass}`}
                                 title="Build real PowerPoint (.pptx) file from AI structured JSON"
                               >
                                 {isExportingPptx ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-                                {isExportingPptx ? "Compiling .PPTX..." : "Download .PPTX (PowerPoint)"}
+                                {isExportingPptx ? "Compiling .PPTX..." : "Download .PPTX"}
                               </button>
                               <button
                                 onClick={exportPptAsHtml}
                                 className="px-3 py-1.5 rounded-lg bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 border border-emerald-500/30"
                               >
-                                <Download size={14} /> Download HTML Deck
+                                <Download size={14} /> Download HTML
                               </button>
                               <button
                                 onClick={() => setIsFullscreenPresenter(!isFullscreenPresenter)}
                                 className="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-xs font-semibold flex items-center gap-1.5 border border-white/10"
                               >
                                 {isFullscreenPresenter ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                                {isFullscreenPresenter ? "Exit Presenter" : "Present Fullscreen"}
+                                {isFullscreenPresenter ? "Exit Presenter" : "Present"}
                               </button>
                             </div>
                           </div>
 
                           {/* Full Formatted Slide Visual Stage */}
-                          <div className="min-h-[300px] sm:min-h-[340px] p-6 sm:p-8 rounded-2xl bg-gradient-to-br from-[#0c0f18] via-[#090b12] to-black border border-amber-500/30 shadow-inner flex flex-col justify-between relative overflow-hidden">
-                            <div className="absolute top-0 right-0 w-80 h-80 bg-amber-500/5 rounded-full blur-3xl pointer-events-none" />
+                          <div className={`min-h-[300px] sm:min-h-[360px] ${isFullscreenPresenter ? "flex-1 max-h-[calc(100vh-220px)]" : "max-h-[62vh]"} p-5 sm:p-8 rounded-2xl ${activeSlideTheme.stageBgClass} border ${activeSlideTheme.stageBorderClass} shadow-inner flex flex-col justify-between relative overflow-y-auto`}>
+                            <div className={`absolute top-0 right-0 w-80 h-80 ${activeSlideTheme.glowClass} rounded-full blur-3xl pointer-events-none`} />
 
-                            <div>
-                              {/* Tag & Subtitle */}
-                              <div className="flex items-center justify-between mb-2">
-                                <span className="text-[11px] font-mono uppercase tracking-widest text-amber-400 font-bold">
-                                  {pptDeck.slides[currentSlideIndex].tag || "STRATEGIC EXECUTION"}
+                            <div className="relative z-10">
+                              {/* Tag & Title */}
+                              <div className="flex items-center justify-between mb-1.5">
+                                <span className={`text-[11px] font-mono uppercase tracking-widest font-bold ${activeSlideTheme.tagTextClass}`}>
+                                  {currentSlide.tag || "STRATEGIC EXECUTION"}
+                                </span>
+                                <span className="text-[10px] font-mono text-slate-400">
+                                  {pptDeck.targetAudience}
                                 </span>
                               </div>
 
-                              <h3 className="text-xl sm:text-2xl font-black text-white tracking-tight mb-2">
-                                {pptDeck.slides[currentSlideIndex].title}
+                              <h3 className="text-xl sm:text-2xl font-black text-white tracking-tight mb-1.5">
+                                {currentSlide.title}
                               </h3>
 
-                              {pptDeck.slides[currentSlideIndex].subtitle && (
-                                <p className="text-xs sm:text-sm text-amber-300/90 font-medium mb-5">
-                                  {pptDeck.slides[currentSlideIndex].subtitle}
+                              {currentSlide.subtitle && (
+                                <p className={`text-xs sm:text-sm font-medium mb-4 ${activeSlideTheme.subtitleTextClass}`}>
+                                  {currentSlide.subtitle}
                                 </p>
                               )}
 
+                              {/* Executive Context Summary */}
+                              {currentSlide.contextSummary && (
+                                <div className={`p-3 rounded-xl border mb-4 ${activeSlideTheme.accentBgClass}`}>
+                                  <span className={`text-[10px] font-mono uppercase tracking-wider font-bold block ${activeSlideTheme.tagTextClass}`}>
+                                    Strategic Context
+                                  </span>
+                                  <p className="text-xs text-slate-200 mt-0.5 leading-relaxed">
+                                    {currentSlide.contextSummary}
+                                  </p>
+                                </div>
+                              )}
+
                               {/* Layout 1: KPIs / Metrics Grid */}
-                              {pptDeck.slides[currentSlideIndex].kpis && pptDeck.slides[currentSlideIndex].kpis!.length > 0 && (
+                              {currentSlide.kpis && currentSlide.kpis.length > 0 && (
                                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4">
-                                  {pptDeck.slides[currentSlideIndex].kpis!.map((kpi, kIdx) => (
-                                    <div key={`kpi-${kIdx}`} className="p-3.5 rounded-xl bg-white/[0.03] border border-amber-500/20 backdrop-blur-sm">
-                                      <div className="text-xl sm:text-2xl font-black text-amber-400 tracking-tight">{kpi.value}</div>
+                                  {currentSlide.kpis.map((kpi, kIdx) => (
+                                    <div key={`kpi-${kIdx}`} className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 backdrop-blur-sm">
+                                      <div className={`text-xl sm:text-2xl font-black tracking-tight tabular-nums ${activeSlideTheme.tagTextClass}`}>{kpi.value}</div>
                                       <div className="text-[11px] text-slate-300 font-medium mt-1">{kpi.label}</div>
                                       {kpi.change && (
-                                        <span className="inline-block text-[9px] font-mono text-emerald-400 mt-1 bg-emerald-500/10 px-1.5 py-0.5 rounded">
+                                        <span className="inline-block text-[10px] font-mono text-emerald-400 mt-1 bg-emerald-500/10 px-1.5 py-0.5 rounded">
                                           {kpi.change}
                                         </span>
                                       )}
@@ -2283,15 +2711,15 @@ Return STRICT JSON:
                               )}
 
                               {/* Layout 2: Bento Cards */}
-                              {pptDeck.slides[currentSlideIndex].cards && pptDeck.slides[currentSlideIndex].cards!.length > 0 && (
+                              {currentSlide.cards && currentSlide.cards.length > 0 && (
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 my-4">
-                                  {pptDeck.slides[currentSlideIndex].cards!.map((card, cIdx) => (
-                                    <div key={`card-${cIdx}`} className="p-3.5 rounded-xl bg-white/[0.03] border border-white/10 flex flex-col justify-between">
+                                  {currentSlide.cards.map((card, cIdx) => (
+                                    <div key={`card-${cIdx}`} className="p-3.5 rounded-xl bg-white/[0.04] border border-white/10 flex flex-col justify-between">
                                       <div>
-                                        <span className="text-[9px] font-mono uppercase px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold">
+                                        <span className={`text-[10px] font-mono uppercase font-bold ${activeSlideTheme.tagTextClass}`}>
                                           {card.tag || `Pillar ${cIdx + 1}`}
                                         </span>
-                                        <h5 className="text-xs font-bold text-white mt-2">{card.heading}</h5>
+                                        <h5 className="text-xs font-bold text-white mt-1.5">{card.heading}</h5>
                                         <p className="text-[11px] text-slate-300 mt-1 leading-relaxed">{card.description}</p>
                                       </div>
                                     </div>
@@ -2300,14 +2728,14 @@ Return STRICT JSON:
                               )}
 
                               {/* Layout 3: Problem vs Solution Comparison */}
-                              {pptDeck.slides[currentSlideIndex].comparison && (
+                              {currentSlide.comparison && (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 my-4">
                                   <div className="p-4 rounded-xl bg-rose-500/5 border border-rose-500/20">
                                     <h5 className="text-xs font-bold text-rose-400 uppercase tracking-wider mb-2">
-                                      {pptDeck.slides[currentSlideIndex].comparison!.leftHeading}
+                                      {currentSlide.comparison.leftHeading}
                                     </h5>
                                     <ul className="space-y-1.5">
-                                      {pptDeck.slides[currentSlideIndex].comparison!.leftItems.map((item, iIdx) => (
+                                      {currentSlide.comparison.leftItems.map((item, iIdx) => (
                                         <li key={`left-${iIdx}`} className="text-[11px] text-slate-300 flex items-start gap-1.5">
                                           <span className="text-rose-400 font-bold">✕</span> {item}
                                         </li>
@@ -2317,10 +2745,10 @@ Return STRICT JSON:
 
                                   <div className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
                                     <h5 className="text-xs font-bold text-emerald-400 uppercase tracking-wider mb-2">
-                                      {pptDeck.slides[currentSlideIndex].comparison!.rightHeading}
+                                      {currentSlide.comparison.rightHeading}
                                     </h5>
                                     <ul className="space-y-1.5">
-                                      {pptDeck.slides[currentSlideIndex].comparison!.rightItems.map((item, rIdx) => (
+                                      {currentSlide.comparison.rightItems.map((item, rIdx) => (
                                         <li key={`right-${rIdx}`} className="text-[11px] text-slate-200 flex items-start gap-1.5">
                                           <span className="text-emerald-400 font-bold">✓</span> {item}
                                         </li>
@@ -2331,50 +2759,94 @@ Return STRICT JSON:
                               )}
 
                               {/* Layout 4: Timeline / Roadmap */}
-                              {pptDeck.slides[currentSlideIndex].timeline && pptDeck.slides[currentSlideIndex].timeline!.length > 0 && (
-                                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 my-4">
-                                  {pptDeck.slides[currentSlideIndex].timeline!.map((step, sIdx) => (
-                                    <div key={`step-${sIdx}`} className="p-3 rounded-xl bg-white/[0.03] border border-white/10">
-                                      <span className="text-[9px] font-mono text-amber-400 font-bold block">{step.step}</span>
-                                      <h6 className="text-xs font-bold text-white mt-0.5">{step.title}</h6>
-                                      <p className="text-[10px] text-slate-400 mt-1">{step.desc}</p>
+                              {currentSlide.timeline && currentSlide.timeline.length > 0 && (
+                                <div className={`grid grid-cols-1 ${currentSlide.timeline.length <= 3 ? "sm:grid-cols-3" : "sm:grid-cols-4"} gap-2.5 my-4`}>
+                                  {currentSlide.timeline.map((step, sIdx) => (
+                                    <div key={`step-${sIdx}`} className="p-3 rounded-xl bg-white/[0.04] border border-white/10">
+                                      <div className="flex items-center justify-between gap-1">
+                                        <span className={`text-[10px] font-mono font-bold ${activeSlideTheme.tagTextClass}`}>{step.step}</span>
+                                        {step.status && (
+                                          <span className={`text-[9px] font-mono uppercase ${
+                                            step.status === "completed" ? "text-emerald-400" : step.status === "in_progress" ? "text-amber-300" : "text-slate-400"
+                                          }`}>
+                                            {step.status.replace("_", " ")}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <h6 className="text-xs font-bold text-white mt-1">{step.title}</h6>
+                                      <p className="text-[11px] text-slate-300 mt-1">{step.desc}</p>
                                     </div>
                                   ))}
                                 </div>
                               )}
 
                               {/* Layout 5: Quote Highlight */}
-                              {pptDeck.slides[currentSlideIndex].quote && (
-                                <div className="p-5 my-4 rounded-xl bg-amber-500/10 border border-amber-500/30 text-center">
+                              {currentSlide.quote && (
+                                <div className={`p-5 my-4 rounded-xl border text-center ${activeSlideTheme.accentBgClass}`}>
                                   <p className="text-sm sm:text-base font-semibold text-white italic">
-                                    "{pptDeck.slides[currentSlideIndex].quote!.text}"
+                                    "{currentSlide.quote.text}"
                                   </p>
-                                  <div className="mt-3 text-xs text-amber-400 font-bold">
-                                    — {pptDeck.slides[currentSlideIndex].quote!.author}, <span className="text-slate-400 font-normal">{pptDeck.slides[currentSlideIndex].quote!.role}</span>
+                                  <div className={`mt-3 text-xs font-bold ${activeSlideTheme.tagTextClass}`}>
+                                    — {currentSlide.quote.author}, <span className="text-slate-300 font-normal">{currentSlide.quote.role}</span>
                                   </div>
                                 </div>
                               )}
 
-                              {/* Standard Key Bullets */}
-                              {pptDeck.slides[currentSlideIndex].bullets && pptDeck.slides[currentSlideIndex].bullets.length > 0 && (
-                                <ul className="space-y-2 mt-3">
-                                  {pptDeck.slides[currentSlideIndex].bullets.map((bullet, idx) => (
-                                    <li key={`bullet-${currentSlideIndex}-${idx}`} className="flex items-start gap-2 text-xs sm:text-sm text-slate-200 leading-relaxed">
-                                      <span className="w-1.5 h-1.5 rounded-full bg-amber-400 mt-2 shrink-0 shadow-[0_0_8px_#f59e0b]" />
-                                      <span>{bullet}</span>
-                                    </li>
-                                  ))}
-                                </ul>
+                              {/* Standard Key Bullets + Contextual Visual Preview */}
+                              {( (currentSlide.bullets && currentSlide.bullets.length > 0) || slideVis?.url ) && (
+                                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 mt-4 items-center">
+                                  {currentSlide.bullets && currentSlide.bullets.length > 0 && (
+                                    <ul className={`${slideVis?.url ? "md:col-span-7" : "md:col-span-12"} space-y-2`}>
+                                      {currentSlide.bullets.map((bullet, bIdx) => (
+                                        <li key={`bullet-${safeIndex}-${bIdx}`} className="flex items-start gap-2 text-xs sm:text-sm text-slate-200 leading-relaxed">
+                                          <span className={`w-1.5 h-1.5 rounded-full mt-2 shrink-0 ${activeSlideTheme.dotActiveClass}`} />
+                                          <span>{bullet}</span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+
+                                  {slideVis?.url && (
+                                    <div className={`${currentSlide.bullets && currentSlide.bullets.length > 0 ? "md:col-span-5" : "md:col-span-12"} rounded-xl overflow-hidden border border-white/10 bg-black/50`}>
+                                      {!imgFailed ? (
+                                        <img
+                                          src={slideVis.url}
+                                          alt={slideVis.caption || currentSlide.title}
+                                          referrerPolicy="no-referrer"
+                                          onError={() =>
+                                            setFailedSlideImages((prev) => ({
+                                              ...prev,
+                                              [`${safeIndex}-${slideVis.url}`]: true,
+                                            }))
+                                          }
+                                          className="w-full h-36 object-cover"
+                                        />
+                                      ) : (
+                                        <div className={`w-full h-36 flex flex-col items-center justify-center p-3 text-center ${activeSlideTheme.stageBgClass}`}>
+                                          <Presentation size={24} className={activeSlideTheme.tagTextClass} />
+                                          <span className="text-[11px] font-medium text-slate-200 mt-1.5 line-clamp-2">
+                                            {slideVis.caption || currentSlide.title}
+                                          </span>
+                                        </div>
+                                      )}
+                                      <div className="px-3 py-1.5 bg-black/70 border-t border-white/10 text-[10px] text-slate-300 truncate">
+                                        {slideVis.caption}
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </div>
 
                             {/* Slide Visual & Directives */}
-                            <div className="mt-6 pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
-                              <span className="italic flex items-center gap-1.5 text-amber-300/80">
-                                <Eye size={13} className="text-amber-400 shrink-0" />
-                                Visual Directive: {pptDeck.slides[currentSlideIndex].visualDirection}
-                              </span>
-                            </div>
+                            {currentSlide.visualDirection && (
+                              <div className="relative z-10 mt-5 pt-3 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
+                                <span className={`italic flex items-center gap-1.5 ${activeSlideTheme.subtitleTextClass}`}>
+                                  <Eye size={13} className={`${activeSlideTheme.tagTextClass} shrink-0`} />
+                                  Visual Directive: {currentSlide.visualDirection}
+                                </span>
+                              </div>
+                            )}
                           </div>
 
                           {/* Presenter Speaker Notes Drawer */}
@@ -2382,51 +2854,53 @@ Return STRICT JSON:
                             <motion.div
                               initial={{ opacity: 0, y: 10 }}
                               animate={{ opacity: 1, y: 0 }}
-                              className="p-4 bg-amber-500/10 border border-amber-500/30 rounded-xl"
+                              className={`p-4 border rounded-xl ${activeSlideTheme.accentBgClass}`}
                             >
-                              <span className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold block mb-1">
+                              <span className={`text-[10px] font-mono uppercase tracking-wider font-bold block mb-1 ${activeSlideTheme.tagTextClass}`}>
                                 Presenter Script & Voice Delivery
                               </span>
                               <p className="text-xs text-slate-200 italic leading-relaxed">
-                                "{pptDeck.slides[currentSlideIndex].speakerNotes}"
+                                "{currentSlide.speakerNotes}"
                               </p>
                             </motion.div>
                           )}
                         </div>
 
                         {/* Slide Navigation Bar */}
-                        <div className="flex items-center justify-between pt-4 border-t border-white/10 mt-4">
+                        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/10 mt-4">
                           <button
-                            disabled={currentSlideIndex === 0}
-                            onClick={() => setCurrentSlideIndex(prev => prev - 1)}
+                            disabled={safeIndex === 0}
+                            onClick={() => setCurrentSlideIndex(prev => Math.max(0, prev - 1))}
                             className="px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 disabled:opacity-30 text-white text-xs font-bold flex items-center gap-1.5 transition-all"
                           >
-                            <ChevronLeft size={16} /> Previous Slide
+                            <ChevronLeft size={16} /> Previous
                           </button>
 
                           {/* Slide Indicator Dots */}
-                          <div className="flex items-center gap-1.5 max-w-[300px] overflow-x-auto scrollbar-hide py-1">
+                          <div className="flex items-center gap-1.5 max-w-[320px] overflow-x-auto scrollbar-hide py-1">
                             {pptDeck.slides.map((_, idx) => (
                               <button
                                 key={`slide-nav-btn-${idx}`}
                                 onClick={() => setCurrentSlideIndex(idx)}
-                                className={`h-2 rounded-full transition-all ${
-                                  currentSlideIndex === idx ? "w-6 bg-amber-400 shadow-[0_0_8px_#f59e0b]" : "w-2 bg-white/20 hover:bg-white/40"
+                                title={`Go to Slide ${idx + 1}`}
+                                className={`h-2 rounded-full transition-all shrink-0 ${
+                                  safeIndex === idx ? `w-6 ${activeSlideTheme.dotActiveClass}` : "w-2 bg-white/20 hover:bg-white/40"
                                 }`}
                               />
                             ))}
                           </div>
 
                           <button
-                            disabled={currentSlideIndex === pptDeck.slides.length - 1}
-                            onClick={() => setCurrentSlideIndex(prev => prev + 1)}
-                            className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-30"
+                            disabled={safeIndex === pptDeck.slides.length - 1}
+                            onClick={() => setCurrentSlideIndex(prev => Math.min(pptDeck.slides.length - 1, prev + 1))}
+                            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all disabled:opacity-30 ${activeSlideTheme.buttonPrimaryClass}`}
                           >
-                            Next Slide <ChevronRight size={16} />
+                            Next <ChevronRight size={16} />
                           </button>
                         </div>
                       </>
-                    ) : (
+                      );
+                    })() : (
                       <div className="h-full flex flex-col items-center justify-center text-center p-8">
                         <Presentation size={48} className="text-amber-400/40 mb-3" />
                         <h4 className="text-base font-bold text-white mb-1">No Formatted Deck Generated Yet</h4>
@@ -2557,45 +3031,107 @@ Return STRICT JSON:
                   {/* SUB-TAB 1: HIGH-TECH AI PROMPT & IMAGE GENERATION */}
                   {thumbnailSubTab === "ai_prompt" && (
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 flex-1">
-                      {/* Left: Prompt Engineer Studio */}
+                      {/* Left: ChatGPT-Style Prompt Engineer & Controls */}
                       <div className="lg:col-span-5 space-y-4 bg-white/[0.02] p-4 sm:p-5 rounded-2xl border border-white/5 flex flex-col justify-between">
                         <div className="space-y-4">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <h3 className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                              <Sparkles size={15} /> Prompt Studio (ChatGPT & Gemini)
+                              <Sparkles size={15} /> AI Image &amp; Thumbnail Studio
                             </h3>
-                            <span className="text-[10px] text-slate-400 font-mono">Photorealistic 8K • 16:9</span>
+                            <span className="text-[10px] text-slate-400 font-mono">Auto Prompt Upgrade</span>
+                          </div>
+
+                          {/* Mode Switcher: General Image vs YouTube Thumbnail */}
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudioGenMode("image");
+                              }}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                                studioGenMode === "image"
+                                  ? "bg-amber-500/20 text-amber-300 border-amber-400/60"
+                                  : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                              }`}
+                            >
+                              General AI Image
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setStudioGenMode("thumbnail");
+                                setImageAspectRatio("16:9");
+                              }}
+                              className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                                studioGenMode === "thumbnail"
+                                  ? "bg-amber-500/20 text-amber-300 border-amber-400/60"
+                                  : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                              }`}
+                            >
+                              YouTube Thumbnail (16:9)
+                            </button>
+                          </div>
+
+                          {/* Aspect Ratio & Auto-Improve Toggle */}
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1">
+                              {(["1:1", "16:9", "9:16", "4:3", "3:4"] as const).map((ratio) => (
+                                <button
+                                  key={ratio}
+                                  type="button"
+                                  disabled={studioGenMode === "thumbnail" && ratio !== "16:9"}
+                                  onClick={() => setImageAspectRatio(ratio)}
+                                  className={`px-2 py-1 rounded-lg text-[10px] font-mono border transition-all cursor-pointer disabled:opacity-35 ${
+                                    (studioGenMode === "thumbnail" ? "16:9" : imageAspectRatio) === ratio
+                                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-400/60 font-bold"
+                                      : "bg-white/5 text-slate-400 border-white/10 hover:text-white"
+                                  }`}
+                                >
+                                  {ratio}
+                                </button>
+                              ))}
+                            </div>
+
+                            <label className="inline-flex items-center gap-1.5 text-[11px] text-emerald-300 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={autoEnhancePrompt}
+                                onChange={(e) => setAutoEnhancePrompt(e.target.checked)}
+                                className="accent-emerald-400"
+                              />
+                              <span>Auto-Improve Prompt</span>
+                            </label>
                           </div>
 
                           {/* Quick High-Tech Style Presets */}
                           <div className="space-y-1.5">
                             <label className="text-[10px] text-slate-400 uppercase font-mono tracking-wider font-bold">
-                              High-Tech Style Presets
+                              Prompt Starters
                             </label>
                             <div className="flex flex-wrap gap-1.5">
                               {[
                                 {
-                                  name: "⚡ ChatGPT DALL-E 3 (Cyberpunk 8K)",
-                                  text: "Ultra high-tech YouTube thumbnail: creator in neon dark cyberpunk studio gasping in disbelief, glowing holographic neural network circuits floating in 3D, neon cyan and burning amber rim lighting, octane render, 8k resolution, cinematic 16:9."
+                                  name: "Cyberpunk Studio Portrait",
+                                  text: "Ultra realistic portrait in a dark neon cyberpunk developer studio, volumetric cyan and amber rim lighting, f/1.8 lens."
                                 },
                                 {
-                                  name: "🔮 Gemini Ultra 4K (Studio Lighting)",
-                                  text: "High-tech YouTube thumbnail in Gemini Ultra style: photorealistic creator pointing at massive glowing green analytics curve (+940% spike), high-contrast studio rim lighting, 3D text '100X BREAKTHROUGH', cinematic atmosphere."
+                                  name: "High-CTR AI Thumbnail",
+                                  text: "Creator in dramatic studio lighting pointing at a glowing holographic analytics spike (+940%), bold red alert badge, crisp 16:9 YouTube thumbnail."
                                 },
                                 {
-                                  name: "🔥 Viral Tech Master (MrBeast / MKBHD)",
-                                  text: "Viral high-CTR tech thumbnail: wide-eyed shocked creator expression, volumetric lighting, dark matrix background, high-voltage red alert badge '🚨 24 HOURS LEFT', 3D bold yellow typography 'IT REPLACED ME?!'."
+                                  name: "Minimal Product Shot",
+                                  text: "Sleek luxury matte-black tech gadget floating over reflective volcanic stone, soft studio key light, editorial commercial photography."
                                 },
                                 {
-                                  name: "🧠 Holographic AI Matrix (Dark HUD)",
-                                  text: "Futuristic dark holographic AI laboratory thumbnail: creator with intense hyper-focus gaze examining glowing transparent holographic HUD interfaces, floating neon code blocks, cinematic depth of field."
+                                  name: "Futuristic Concept Art",
+                                  text: "Sunlit biophilic glass city surrounded by waterfalls and clean futuristic architecture, golden hour atmospheric haze."
                                 }
                               ].map((preset, pIdx) => (
                                 <button
                                   key={`preset-${pIdx}`}
                                   type="button"
                                   onClick={() => setCustomAiPrompt(preset.text)}
-                                  className="text-[10px] px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 border border-white/10 text-slate-300 font-medium transition-all text-left"
+                                  className="text-[10px] px-2.5 py-1 rounded-lg bg-white/5 hover:bg-amber-500/20 hover:text-amber-300 border border-white/10 text-slate-300 font-medium transition-all text-left cursor-pointer"
                                 >
                                   {preset.name}
                                 </button>
@@ -2607,42 +3143,79 @@ Return STRICT JSON:
                           <div>
                             <div className="flex items-center justify-between mb-1.5">
                               <label className="text-xs text-slate-300 font-medium">
-                                High-Tech Thumbnail Image Prompt
+                                {studioGenMode === "thumbnail" ? "Thumbnail Idea or Prompt" : "Image Idea or Prompt"}
                               </label>
                               <button
                                 type="button"
                                 onClick={handleEnhancePromptWithGemini}
                                 disabled={isEnhancingPrompt || !customAiPrompt.trim()}
-                                className="text-[10px] font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 transition-all disabled:opacity-40"
+                                className="text-[10px] font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 transition-all disabled:opacity-40 cursor-pointer"
                               >
                                 {isEnhancingPrompt ? (
                                   <Loader2 size={11} className="animate-spin" />
                                 ) : (
                                   <Sparkles size={11} />
                                 )}
-                                {isEnhancingPrompt ? "Enhancing..." : "Enhance with Gemini Pro"}
+                                {isEnhancingPrompt ? "Improving..." : "Improve Prompt Now"}
                               </button>
                             </div>
                             <textarea
                               value={customAiPrompt}
                               onChange={(e) => setCustomAiPrompt(e.target.value)}
-                              rows={5}
+                              rows={4}
                               className="w-full px-3 py-2.5 bg-black/60 border border-white/10 rounded-xl text-xs text-white placeholder:text-white/30 focus:border-amber-500 outline-none leading-relaxed font-mono"
-                              placeholder="Write whatever image prompt you want just like in ChatGPT or Gemini..."
+                              placeholder="Write any simple idea (e.g. 'a futuristic flying car in Mumbai rain') and ChatGPT-style auto-enhancer upgrades it before generating..."
                             />
                             <p className="text-[10px] text-slate-400 mt-1 leading-relaxed">
                               {uploadedPhotos.length > 0
-                                ? `✓ ${uploadedPhotos.length} uploaded photo(s) will be included as visual reference parts for authentic human identity.`
-                                : "💡 Tip: Click 'Upload Photos (No Limit)' above to include your real photos as visual references."}
+                                ? `${uploadedPhotos.length} uploaded photo(s) attached as visual reference.`
+                                : "Optional: Upload reference photos above if you want your face or object included."}
                             </p>
                           </div>
+
+                          {/* Show ChatGPT-Improved Prompt Used */}
+                          {lastEnhancedPrompt && (
+                            <div className="p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/25 space-y-1">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-mono uppercase tracking-wider text-emerald-300 font-bold">
+                                  Enhanced Studio Prompt
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyToClipboard(lastEnhancedPrompt)}
+                                  className="text-[10px] text-emerald-200 hover:text-white flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy size={10} /> Copy
+                                </button>
+                              </div>
+                              <p className="text-[11px] text-slate-200 leading-relaxed line-clamp-3">
+                                {lastEnhancedPrompt}
+                              </p>
+                            </div>
+                          )}
+
+                          {/* Honest API Quota / Error Banner */}
+                          {aiImageError && (
+                            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-200 text-xs space-y-2">
+                              <p className="leading-relaxed">{aiImageError}</p>
+                              {studioGenMode === "thumbnail" && (
+                                <button
+                                  type="button"
+                                  onClick={handleCreateLocalGraphicMockup}
+                                  className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-[11px] font-semibold cursor-pointer"
+                                >
+                                  Create Local 16:9 Graphic Mockup Instead
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
 
                         {/* Generate Action Button */}
                         <button
                           onClick={handleGenerateAiThumbnailImage}
                           disabled={isGeneratingAiImage || !customAiPrompt.trim()}
-                          className="w-full mt-4 py-3.5 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all disabled:opacity-50"
+                          className="w-full mt-4 py-3.5 bg-gradient-to-r from-amber-500 via-amber-400 to-amber-600 hover:from-amber-400 hover:to-amber-500 text-black font-extrabold rounded-xl text-xs flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 transition-all disabled:opacity-50 cursor-pointer"
                         >
                           {isGeneratingAiImage ? (
                             <Loader2 size={16} className="animate-spin" />
@@ -2650,29 +3223,32 @@ Return STRICT JSON:
                             <Wand2 size={16} />
                           )}
                           {isGeneratingAiImage
-                            ? "Synthesizing High-Tech Image..."
-                            : "Generate High-Tech Thumbnail / Image"}
+                            ? "Improving Prompt & Generating..."
+                            : studioGenMode === "thumbnail"
+                              ? "Generate AI Thumbnail (16:9)"
+                              : `Generate AI Image (${imageAspectRatio})`}
                         </button>
                       </div>
 
-                      {/* Right: 16:9 Visual Stage & Output Preview */}
+                      {/* Right: Visual Stage & Output Preview */}
                       <div className="lg:col-span-7 bg-black/70 border border-white/10 rounded-2xl p-4 sm:p-5 flex flex-col justify-between shadow-2xl space-y-4">
                         <div className="space-y-3">
                           <div className="flex items-center justify-between">
                             <span className="text-xs font-bold text-white uppercase tracking-wider flex items-center gap-1.5">
-                              <ImageIcon size={14} className="text-amber-400" /> High-Tech 16:9 Canvas Stage
+                              <ImageIcon size={14} className="text-amber-400" />
+                              {studioGenMode === "thumbnail" ? "16:9 Thumbnail Output" : `AI Image Output (${imageAspectRatio})`}
                             </span>
                             {generatedAiImageUrl && (
                               <div className="flex items-center gap-2">
                                 <button
                                   onClick={() => setFullscreenImagePreview(generatedAiImageUrl)}
-                                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+                                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                                 >
                                   <ZoomIn size={12} /> Fullscreen
                                 </button>
                                 <button
-                                  onClick={() => copyToClipboard(customAiPrompt)}
-                                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-semibold flex items-center gap-1"
+                                  onClick={() => copyToClipboard(lastEnhancedPrompt || customAiPrompt)}
+                                  className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-slate-300 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                                 >
                                   {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
                                   {copied ? "Copied" : "Copy Prompt"}
@@ -2681,30 +3257,30 @@ Return STRICT JSON:
                             )}
                           </div>
 
-                          {/* 16:9 Image Preview Box */}
+                          {/* Image Preview Box */}
                           <div className="relative aspect-video w-full rounded-2xl overflow-hidden border border-amber-500/30 bg-gradient-to-br from-slate-950 via-[#0a0d18] to-indigo-950 flex items-center justify-center shadow-2xl group">
                             {generatedAiImageUrl ? (
                               <>
                                 <img
                                   src={generatedAiImageUrl}
-                                  alt="Generated High-Tech Thumbnail"
-                                  className="w-full h-full object-cover"
+                                  alt="Generated AI Output"
+                                  className="w-full h-full object-contain bg-black"
                                 />
                                 <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-3">
                                   <button
                                     onClick={() => {
                                       const link = document.createElement("a");
-                                      link.download = `high-tech-thumbnail-${Date.now()}.png`;
+                                      link.download = `nexa-${studioGenMode}-${Date.now()}.png`;
                                       link.href = generatedAiImageUrl;
                                       link.click();
                                     }}
-                                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center gap-1.5 shadow-xl shadow-amber-500/30 transition-all"
+                                    className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold flex items-center gap-1.5 shadow-xl shadow-amber-500/30 transition-all cursor-pointer"
                                   >
-                                    <Download size={14} /> Download 16:9 PNG
+                                    <Download size={14} /> Download PNG
                                   </button>
                                   <button
                                     onClick={() => setFullscreenImagePreview(generatedAiImageUrl)}
-                                    className="px-4 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-all"
+                                    className="px-4 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white text-xs font-bold flex items-center gap-1.5 backdrop-blur-md transition-all cursor-pointer"
                                   >
                                     <ZoomIn size={14} /> Zoom
                                   </button>
@@ -2715,17 +3291,10 @@ Return STRICT JSON:
                                 <div className="w-16 h-16 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shadow-lg">
                                   <Wand2 size={28} />
                                 </div>
-                                <h4 className="text-sm font-bold text-white">Your High-Tech Thumbnail Appears Here</h4>
+                                <h4 className="text-sm font-bold text-white">Your Generated Image Appears Here</h4>
                                 <p className="text-xs text-slate-400 max-w-sm leading-relaxed">
-                                  Write or enhance your prompt on the left, upload your photos (no limit!), and click generate to synthesize a high-tech thumbnail image just like ChatGPT and Gemini.
+                                  Write any short idea on the left. Auto-Improve expands your prompt in ChatGPT/Gemini style before generating your image or thumbnail.
                                 </p>
-                                <button
-                                  onClick={handleGenerateAiThumbnailImage}
-                                  disabled={isGeneratingAiImage}
-                                  className="px-4 py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-xs font-bold rounded-xl transition-all"
-                                >
-                                  {isGeneratingAiImage ? "Synthesizing..." : "⚡ Quick Generate Preview"}
-                                </button>
                               </div>
                             )}
                           </div>

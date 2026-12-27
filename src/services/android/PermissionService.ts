@@ -1,72 +1,40 @@
 import { Capacitor } from '@capacitor/core';
-import { Camera } from '@capacitor/camera';
 import { LocalNotifications } from '@capacitor/local-notifications';
 
 export class PermissionService {
-  /**
-   * Checks if camera permission is granted.
-   */
-  public static async checkCameraPermission(): Promise<boolean> {
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const status = await Camera.checkPermissions();
-        return status.camera === 'granted';
-      } catch (e) {
-        console.error("[Nexa Permissions] Native camera check failed:", e);
-        return false;
-      }
-    } else {
-      try {
-        const permissionStatus = await navigator.permissions.query({ name: 'camera' as any });
-        return permissionStatus.state === 'granted';
-      } catch {
-        // Fallback for browsers that do not support camera querying in permissions API
-        return false;
-      }
-    }
-  }
-
-  /**
-   * Requests camera permission from the user.
-   */
-  public static async requestCameraPermission(): Promise<boolean> {
-    if (Capacitor.isNativePlatform()) {
-      try {
-        const status = await Camera.requestPermissions({ permissions: ['camera'] });
-        return status.camera === 'granted';
-      } catch (e) {
-        console.error("[Nexa Permissions] Native camera request failed:", e);
-        return false;
-      }
-    } else {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-        stream.getTracks().forEach(track => track.stop());
-        return true;
-      } catch (e) {
-        console.error("[Nexa Permissions] Web camera request failed:", e);
-        return false;
-      }
-    }
-  }
-
-  /**
-   * Requests permission to show notifications.
-   */
   public static async requestNotificationPermission(): Promise<boolean> {
     if (Capacitor.isNativePlatform()) {
       try {
-        const status = await LocalNotifications.requestPermissions();
-        return status.display === 'granted';
-      } catch (e) {
-        console.error("[Nexa Permissions] Native notification request failed:", e);
+        const perm = await LocalNotifications.checkPermissions();
+        if (perm.display === 'granted') return true;
+        const req = await LocalNotifications.requestPermissions();
+        return req.display === 'granted';
+      } catch {
         return false;
       }
-    } else {
-      if ('Notification' in window) {
-        const permission = await Notification.requestPermission();
-        return permission === 'granted';
+    }
+    if (typeof window !== 'undefined' && 'Notification' in window) {
+      if (Notification.permission === 'granted') return true;
+      if (Notification.permission === 'denied') return false;
+      try {
+        const res = await Notification.requestPermission();
+        return res === 'granted';
+      } catch {
+        return false;
       }
+    }
+    return false;
+  }
+
+  public static async requestMicrophonePermission(): Promise<boolean> {
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      return false;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      return true;
+    } catch {
       return false;
     }
   }

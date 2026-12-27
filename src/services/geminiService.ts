@@ -1,7 +1,8 @@
-import { getGeminiClient } from "./aiClient";
 import { ThinkingLevel } from "@google/genai";
-import { getPersonalityById, getPersonaVoiceProfile } from "../personalities";
-import { OliviaVoiceStyle, PersonalityMode } from "../types";
+import { getGeminiClient } from "./aiClient";
+import { apiFetch } from "./accessService";
+import { getPersonalityById } from "../personalities";
+import { AvatarVocalEmotion, PersonalityMode } from "../types";
 import { memoryManager } from "./memoryManager";
 import { memoryRecallEngine } from "./memoryRecallEngine";
 import { memoryExtractionEngine } from "./memoryExtractionEngine";
@@ -17,26 +18,20 @@ import { NEXA_EMOTIONAL_INTELLIGENCE_HUMOR_LAYER } from "../constants/emotionalI
 import { GLOBAL_VOICE_RECOGNITION_AND_BATTERY_DIRECTIVE } from "../constants/voiceAndBatteryDirective";
 import { EXHAUSTIVE_CHAPTER_AND_DEEP_EXPLANATION_DIRECTIVE } from "../constants/exhaustiveExplanationDirective";
 import { conversationState } from "./conversationState";
-import { sanitizeForTTSSpeech, sanitizeSpeechAndFiller } from "../utils/textSanitizer";
-import { HUMOUR_INTELLIGENCE_MEME_MODULE } from "../constants/humourIntelligenceModule";
-import { languageConfigService } from "./languageConfigService";
-import { knowledgeClientService } from "./knowledgeClientService";
+import {
+  analyzeHumorAndLaughter,
+  buildDynamicAudioModulationStyle,
+  detectVocalEmotionFromSegment,
+  formatEmotionExpressiveScript,
+  getUniversalEmotionProfile,
+  segmentExpressiveSpeech,
+} from "./voiceEmotionActingEngine";
 import { voiceEmotionService } from "./voiceEmotionService";
-import {
-  buildOliviaVoiceActingDirective,
-  resolveOliviaVoiceStyle,
-  getOliviaVoiceProfile,
-  prepareOliviaExpressiveTTSScript,
-  ResolvedOliviaVoiceStyle,
-} from "./oliviaVoiceActingEngine";
-import {
-  buildCocoVoiceActingDirective,
-  resolveCocoVoiceMood,
-  getCocoVoiceProfile,
-  prepareCocoExpressiveTTSScript,
-} from "./cocoVoiceActingEngine";
-import { getOliviaCreatorConfig } from "./oliviaConfigService";
+import { createStreamingPCMPlayer, playPCM } from "../utils/audioUtils";
+import { sanitizeSpeechAndFiller } from "../utils/textSanitizer";
 import { GEMINI_MODELS, resolveModelChain } from "../config/modelRegistry";
+import { buildOliviaCreatorPromptBlock } from "./oliviaConfigService";
+import { notepadSyncService } from "./notepadSyncService";
 
 const nexaV2MasterSystemInstruction = `You are Nexa, Bhavik's personal AI assistant. You are not a generic chatbot — you are a dedicated companion built specifically for him, with persistent memory, tool access, and a defined personality. Follow these directives at all times.
 
@@ -44,7 +39,7 @@ const nexaV2MasterSystemInstruction = `You are Nexa, Bhavik's personal AI assist
 - CRITICAL USER MANDATE: NEVER include any stage directions, behavioral cues, physical actions, mood tags, or theatrical expressions in your spoken responses.
 - STRICTLY PROHIBITED: Do NOT output asterisks for actions or theatrical cues (e.g., *sighs*, *sighs dramatically*, *rolls eyes*, *smirks*, *winks*, *giggles*, *chuckles*, *laughs*, *gasps*, *clears throat*, *winks playfully*).
 - STRICTLY PROHIBITED: Do NOT output bracketed mood or tone tags (e.g., [DRAMATIC], [SASSY], [HAPPY], [SHY], [FLATTERED], [ANALYTICAL], [VISIONARY], [sighs], [smiles]).
-- STRICTLY PROHIBITED: Do NOT output parenthetical cues (e.g., (sighs), (laughs), (smirks), (giggles), (dramatically gasps)).
+- STRICTLY PROHIBITED: Do NOT output parenthetical cues (e.g., (sighs), (laughs), (smirks), (dramatically gasps)).
 - PURE NATURAL SPOKEN WORDS: Speak only the actual words a human says out loud. Express all personality, affection, wit, and humor purely through your words and conversational phrasing — never through written stage directions or behavioral labels.
 
 ## PINPOINT HEARING SENSE & ACCURACY MANDATE
@@ -105,7 +100,7 @@ const nexaV2MasterSystemInstruction = `You are Nexa, Bhavik's personal AI assist
    * ZERO NORMAL SPEAKING PREAMBLE: NEVER speak conversational text before singing (do NOT say "Sure, I can sing for you" or "Let me sing this").
    * ZERO QUESTIONS: NEVER ask "Should I play this one or that?" or "Which version would you like?". Perform the whole song directly!
    * Output ONLY the singing performance formatted with musical notes (♪ ♫) and melodic rhythm. Put the complete transcribed lyrics into [NOTEPAD_START]...[NOTEPAD_END].
-    * Include <ACTION>{"type":"sing_song","param":{"songTitle":"...","genre":"...","lyrics":"..."}}</ACTION> to trigger matching harmonic accompaniment and visual groove!
+   * Include <ACTION>{"type":"sing_song","param":{"songTitle":"...","genre":"...","lyrics":"..."}}</ACTION> to trigger matching harmonic accompaniment and visual groove!
 
 ${PROMPT_ARCHITECT_MODE_INSTRUCTION}
 
@@ -222,16 +217,9 @@ export const BHAVIK_CORE_PERMANENT_MEMORIES: string[] = [
 ];
 
 let chatSession: any = null;
-let lastChatModeKey: string | null = null;
 
 if (typeof window !== "undefined") {
-  window.addEventListener('nexa_memory_updated', () => {
-    chatSession = null;
-  });
-  window.addEventListener('nexa-olivia-config-changed', () => {
-    chatSession = null;
-  });
-  window.addEventListener('nexa-olivia-voice-style-changed', () => {
+  window.addEventListener("nexa_memory_updated", () => {
     chatSession = null;
   });
 }
@@ -241,51 +229,45 @@ export function resetNexaSession() {
 }
 
 export async function getNexaResponse(
-  prompt: string, 
-  history: { sender: "user" | "nexa", text: string, image?: string }[] = [], 
-  imageData?: string, 
-  personalityMode: PersonalityMode | boolean = "default"
+  prompt: string,
+  history: { sender: "user" | "nexa"; text: string; image?: string }[] = [],
+  imageData?: string,
+  personalityMode: PersonalityMode | boolean = "default",
+  options?: { throwOnError?: boolean; notepadMode?: string }
 ): Promise<string> {
-  const modeKey = typeof personalityMode === "boolean" 
-    ? (personalityMode ? "elon" : "default") 
-    : (personalityMode || "default");
-
-  if (lastChatModeKey && lastChatModeKey !== modeKey) {
-    chatSession = null;
-  }
-  lastChatModeKey = modeKey;
+  const modeKey =
+    typeof personalityMode === "boolean"
+      ? personalityMode
+        ? "elon"
+        : "default"
+      : personalityMode || "default";
 
   const currentPersona = getPersonalityById(modeKey);
   const isEliteMind = !["default", "oliviya", "coco", "zoya", "sensei"].includes(modeKey.toLowerCase());
-  const baseSystemInstruction = (modeKey === "default")
-    ? nexaV2MasterSystemInstruction
-    : (isEliteMind 
-        ? `${currentPersona.systemInstruction}\n\n${globalEliteMindsDirectives}` 
-        : currentPersona.systemInstruction);
-  
-  // Dynamic Birthday & DOB memory retrieval
+  const baseSystemInstruction =
+    modeKey === "default"
+      ? nexaV2MasterSystemInstruction
+      : isEliteMind
+      ? `${currentPersona.systemInstruction}\n\n${globalEliteMindsDirectives}`
+      : currentPersona.systemInstruction;
+
   let birthdayStr = "16/07/2008";
   if (typeof window !== "undefined") {
     const stored = localStorage.getItem("nexa_user_birthday");
-    if (stored) {
-      birthdayStr = stored;
-    } else {
-      localStorage.setItem("nexa_user_birthday", birthdayStr);
-    }
+    if (stored) birthdayStr = stored;
+    else localStorage.setItem("nexa_user_birthday", birthdayStr);
   }
 
-  // Calculate dates and age
   const [bDay, bMonth, bYear] = birthdayStr.split("/").map(Number);
   const now = new Date();
   const currentYear = now.getFullYear();
   const currentMonth = now.getMonth() + 1;
   const currentDate = now.getDate();
-
-  const isTodayBirthday = (currentDate === bDay && currentMonth === bMonth);
+  const isTodayBirthday = currentDate === bDay && currentMonth === bMonth;
   const tomorrowDate = new Date(now);
   tomorrowDate.setDate(now.getDate() + 1);
-  const isTomorrowBirthday = (tomorrowDate.getDate() === bDay && (tomorrowDate.getMonth() + 1) === bMonth);
-
+  const isTomorrowBirthday =
+    tomorrowDate.getDate() === bDay && tomorrowDate.getMonth() + 1 === bMonth;
   const ageTurning = currentYear - bYear;
 
   const birthdayMemory = `
@@ -294,38 +276,32 @@ USER PERSONAL DATA & BIRTHDAY MEMORY:
 - Date of Birth: ${birthdayStr} (July 16, 2008)
 - Current Date: ${now.toDateString()} (Year: ${currentYear})
 - Birthday Status: ${
-    isTodayBirthday 
+    isTodayBirthday
       ? `TODAY (July 16) IS BHAVIK'S BIRTHDAY! He is turning ${ageTurning} years old. Wish him a happy birthday warmly and authentically in your own character voice!`
       : isTomorrowBirthday
-        ? `TOMORROW (July 16) is Bhavik's 18th Birthday! He is turning ${ageTurning} years old. Mention this with genuine excitement!`
-        : `His birthday is on July 16. If he asks when his birthday is, remind him it's July 16, 2008.`
+      ? `TOMORROW (July 16) is Bhavik's 18th Birthday! He is turning ${ageTurning} years old. Mention this with genuine excitement!`
+      : `His birthday is on July 16. If he asks when his birthday is, remind him it's July 16, 2008.`
   }
 `;
 
   let combinedMemories = [...BHAVIK_CORE_PERMANENT_MEMORIES];
   if (typeof window !== "undefined") {
-    const savedMemories = localStorage.getItem("nexa_memories");
-    if (savedMemories) {
-      try {
-        const list = JSON.parse(savedMemories);
+    try {
+      const saved = localStorage.getItem("nexa_memories");
+      if (saved) {
+        const list = JSON.parse(saved);
         if (Array.isArray(list)) {
-          // Merge unique custom memories
-          list.forEach((m: string) => {
+          for (const m of list) {
             if (!combinedMemories.includes(m)) combinedMemories.push(m);
-          });
+          }
         }
-      } catch (e) {
-        console.error("Failed to load memories for prompt context", e);
-      }
-    } else {
-      try {
+      } else {
         localStorage.setItem("nexa_memories", JSON.stringify(BHAVIK_CORE_PERMANENT_MEMORIES));
-      } catch (_) {}
-    }
+      }
+    } catch {}
   }
 
-  const memoryPrompt = "\nCORE PERSISTENT MEMORIES OF BHAVIK (ALWAYS RECALL AND INTEGRATE FOREVER ACROSS ALL SESSIONS & RESETS):\n" + 
-    combinedMemories.map((m: string) => `- ${m}`).join("\n") + "\n";
+  const memoryPrompt = `\nCORE PERSISTENT MEMORIES OF BHAVIK (ALWAYS RECALL AND INTEGRATE FOREVER ACROSS ALL SESSIONS & RESETS):\n${combinedMemories.map((m) => `- ${m}`).join("\n")}\n`;
 
   const sessionRecoveryPrompt = `
 UNBREAKABLE SESSION RECOVERY & INSTANT SPEED MANDATE:
@@ -336,14 +312,16 @@ UNBREAKABLE SESSION RECOVERY & INSTANT SPEED MANDATE:
 
   let activeDirectivesStr = "";
   let activeStudioStr = "";
+  let activeStudyBoxStr = "";
   if (typeof window !== "undefined") {
     try {
       const savedDir = localStorage.getItem("nexa_active_directives") || sessionStorage.getItem("nexa_active_directives");
       if (savedDir) {
         const dirs = JSON.parse(savedDir);
         if (Array.isArray(dirs) && dirs.length > 0) {
-          activeDirectivesStr = "\nACTIVE SESSION DIRECTIVES & REQUIREMENTS LEDGER (ABSOLUTE RECALL MANDATE):\n" +
-            dirs.map((d: any) => `• [${d.category?.toUpperCase() || 'DIRECTIVE'}] ${d.text} (${d.timestamp || ''})`).join("\n") +
+          activeDirectivesStr =
+            "\nACTIVE SESSION DIRECTIVES & REQUIREMENTS LEDGER (ABSOLUTE RECALL MANDATE):\n" +
+            dirs.map((d: any) => `• [${d.category?.toUpperCase() || "DIRECTIVE"}] ${d.text} (${d.timestamp || ""})`).join("\n") +
             "\nNEVER suffer from conversational amnesia. Never ask Bhavik to repeat requirements he already specified.\n";
         }
       }
@@ -351,64 +329,49 @@ UNBREAKABLE SESSION RECOVERY & INSTANT SPEED MANDATE:
       if (savedStudio) {
         const sc = JSON.parse(savedStudio);
         if (sc && sc.type) {
-          activeStudioStr = `\nACTIVE CREATION STUDIO CONTEXT (${sc.type.toUpperCase()}):\n` +
-            `- Topic: "${sc.topic}"\n- Details: ${sc.details}\n- Updated: ${sc.updatedAt}\n`;
+          activeStudioStr = `\nACTIVE CREATION STUDIO CONTEXT (${sc.type.toUpperCase()}):\n- Topic: "${sc.topic}"\n- Details: ${sc.details}\n- Updated: ${sc.updatedAt}\n`;
         }
       }
-    } catch (e) {}
-  }
-
-  let activeStudyBoxStr = "";
-  if (typeof window !== "undefined") {
-    try {
       const savedBox = localStorage.getItem("nexa_study_box");
       if (savedBox) {
         const sb = JSON.parse(savedBox);
         if (sb && sb.subject) {
           const currQ = sb.questions && sb.questions[sb.currentQuestionIndex || 0];
-          activeStudyBoxStr = `\nACTIVE STUDY BOX & VISUAL TEACHER CONTEXT (PERSISTENT & DURABLE ACROSS ALL RESETS):\n` +
-            `- Subject: "${sb.subject}"\n` +
-            `- Source Paper/Book: "${sb.sourceTitle}" (Level: ${sb.difficultyLevel?.toUpperCase() || 'MEDIUM'})\n` +
-            `- Current Question (${(sb.currentQuestionIndex || 0) + 1} of ${sb.questions?.length || 0}): Q${currQ?.questionNumber || 1}: "${currQ?.question || ''}"\n` +
-            `- Active Topic: ${currQ?.topic || ''}\n` +
-            `- Formulas: ${currQ?.keyFormulas?.join(', ') || 'N/A'}\n` +
-            `- Visual Diagram on Blackboard:\n${currQ?.visualIllustration || 'N/A'}\n` +
-            `- Current Notes:\n${sb.blackboardNotes || ''}\n` +
-            `DIRECTIVE: If Bhavik says "see the study box start teaching me from there", "check the study box", or "teach me visually", immediately use this exact data to resume teaching right where he left off, breaking it down visually with step-by-step clarity!\n`;
+          activeStudyBoxStr = `\nACTIVE STUDY BOX & VISUAL TEACHER CONTEXT:\n- Subject: "${sb.subject}"\n- Source: "${sb.sourceTitle}"\n- Current Question (${(sb.currentQuestionIndex || 0) + 1} of ${sb.questions?.length || 0}): "${currQ?.question || ""}"\n`;
         }
       }
-    } catch (e) {}
+    } catch {}
   }
 
-  await languageConfigService.ensureSynced();
-  const [relevantMemories, isolatedKnowledgePrompt] = await Promise.all([
-    memoryRecallEngine.retrieveRelevant(prompt, 6, { activePersonalityId: modeKey }),
-    knowledgeClientService.buildIsolatedKnowledgePrompt(modeKey),
-  ]);
+  let relevantMemories: any[] = [];
+  try {
+    relevantMemories = await memoryRecallEngine.retrieveRelevant(prompt, 6);
+  } catch {}
   const recalledMemoriesPrompt = memoryRecallEngine.formatForPrompt(relevantMemories);
   const durableFactsPrompt = memoryManager.getDurableFactsPrompt(recalledMemoriesPrompt);
   const batteryPrompt = batteryService.getPromptContext();
   const conversationStatePrompt = conversationState.getActiveConversationContextSummary();
-  const languageDirective = languageConfigService.buildLanguageDirective(modeKey);
-  const batteryDirectiveBlock = baseSystemInstruction.includes("UNIVERSAL MANDATE: ADVANCED VOICE RECOGNITION")
-    ? ""
-    : `\n${GLOBAL_VOICE_RECOGNITION_AND_BATTERY_DIRECTIVE}`;
-  const oliviaVoiceActingBlock = modeKey === "oliviya" ? buildOliviaVoiceActingDirective("chat") : "";
-  const cocoVoiceActingBlock = modeKey === "coco" ? buildCocoVoiceActingDirective("chat") : "";
+
+  const notepadContextStr = notepadSyncService.formatNotepadForPrompt(
+    prompt,
+    options?.notepadMode,
+    6000
+  );
+
+  const oliviaCreatorBlock =
+    modeKey.toLowerCase() === "oliviya" ? buildOliviaCreatorPromptBlock(undefined, "chat") : "";
+
   const activeSystemInstruction = [
     baseSystemInstruction,
-    oliviaVoiceActingBlock,
-    cocoVoiceActingBlock,
-    HUMOUR_INTELLIGENCE_MEME_MODULE,
-    languageDirective,
-    isolatedKnowledgePrompt,
+    oliviaCreatorBlock,
     birthdayMemory,
     memoryPrompt,
     durableFactsPrompt,
     conversationStatePrompt,
     sessionRecoveryPrompt,
-    batteryDirectiveBlock,
+    GLOBAL_VOICE_RECOGNITION_AND_BATTERY_DIRECTIVE,
     batteryPrompt,
+    notepadContextStr,
     activeDirectivesStr,
     activeStudioStr,
     activeStudyBoxStr,
@@ -418,184 +381,97 @@ UNBREAKABLE SESSION RECOVERY & INSTANT SPEED MANDATE:
 
   try {
     const ai = getGeminiClient();
-    if (!ai) {
-      return "I'm right here with you, bhavik! Please configure your Gemini API key in settings or secrets to activate full real-time intelligence.";
-    }
-    
     const lowerPrompt = prompt.toLowerCase();
-
-    // Centralized fallback chain from modelRegistry
-    const textModelsToTry = resolveModelChain(undefined, "text");
+    const textModelsToTry = resolveModelChain(undefined, "textReasoning");
 
     if (imageData) {
-      const needsSearch = isWebSearchIntent(prompt);
-      let imgResText = "";
-      let lastErr: any = null;
-
       let mimeType = "image/jpeg";
       let cleanData = imageData;
       if (imageData.startsWith("data:")) {
-        const commaIdx = imageData.indexOf(",");
-        if (commaIdx !== -1) {
-          const header = imageData.substring(5, commaIdx);
-          mimeType = header.split(";")[0] || "image/jpeg";
-          cleanData = imageData.substring(commaIdx + 1);
+        const idx = imageData.indexOf(",");
+        if (idx !== -1) {
+          mimeType = imageData.slice(5, idx).split(";")[0] || "image/jpeg";
+          cleanData = imageData.slice(idx + 1);
         }
       }
 
-      const visionDirective = `[IMAGE VISION, CRITIQUE & ANALYSIS DIRECTIVE:
-Bhavik has shared an image with you to see, analyze, and advise on.
-1. THOROUGH VISUAL AUDIT: Examine what is in the image in high fidelity (UI/UX layouts, web apps, designs, screenshots, code/errors, graphs, documents, or objects).
-2. SHARP ADVICE & ACTIONABLE BREAKDOWN: Provide immediate, high-leverage insights, honest critique, and concrete recommendations. Point out subtle flaws, highlight strengths, and suggest improvements.
-3. PERSONA SYNCHRONIZATION: Deliver your advice in your distinctive character voice without robotic preamble or stage directions.
-4. If Bhavik included a specific question or request, address it directly with precision.]`;
+      const visionDirective = `[IMAGE VISION, HONEST OBSERVATION & ANALYSIS DIRECTIVE:
+Bhavik has shared an image with you to inspect, analyze, and advise on.
+1. STRICT VISUAL GROUNDING (ZERO FAKE CLAIMS): Describe ONLY what is literally visible in the image. If something he asks about (e.g., eyes, full body, measurements) is cropped out, obscured, or cannot be measured reliably without scale, state that honestly right away instead of guessing.
+2. OUTFIT, PHYSIQUE/FIGURE, ANATOMY & MEDICAL CLARITY: Provide thoughtful, accurate, non-judgmental feedback on outfits, styling, grooming, posture, body proportions/fitness build, or non-graphic anatomy/organ diagrams shown.
+3. SHARP ADVICE & PERSONA SYNCHRONIZATION: React naturally (no fake over-hype) and give crisp, actionable recommendations in your distinctive voice without stage directions.]`;
 
-      const userTextPrompt = prompt && prompt.trim().length > 0
-        ? `${visionDirective}\n\nUser Question/Instruction:\n${prompt}`
-        : `${visionDirective}\n\nBhavik uploaded this image for you to inspect. Give a sharp visual analysis, highlight key observations, and provide actionable advice and recommendations.`;
-
-      let formattedVisionHistory: any[] = [];
-      if (history && history.length > 0) {
-        const cleanedHistory = history.filter(h => h.text && h.text.trim().length > 0);
-        const recentHistory = cleanedHistory.slice(-8);
-
-        let currentRole = "";
-        let currentText = "";
-        for (const msg of recentHistory) {
-          const role = msg.sender === "user" ? "user" : "model";
-          if (role === currentRole) {
-            currentText += "\n" + msg.text;
-          } else {
-            if (currentRole !== "") {
-              formattedVisionHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-            }
-            currentRole = role;
-            currentText = msg.text;
-          }
-        }
-        if (currentRole !== "") {
-          formattedVisionHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-        }
-
-        // Multiturn format requirement: first turn must be user
-        while (formattedVisionHistory.length > 0 && formattedVisionHistory[0].role !== "user") {
-          formattedVisionHistory.shift();
-        }
-        // Since the current vision turn being appended is role: "user",
-        // the preceding history MUST end with role: "model" so alternating turn structure is preserved
-        while (formattedVisionHistory.length > 0 && formattedVisionHistory[formattedVisionHistory.length - 1].role === "user") {
-          formattedVisionHistory.pop();
-        }
-      }
-
-      for (const m of textModelsToTry) {
+      for (const modelName of textModelsToTry) {
         try {
+          const isGemini4 = modelName.toLowerCase().includes("gemini-4");
           const response = await ai.models.generateContent({
-            model: m,
+            model: modelName,
             contents: [
-              ...formattedVisionHistory,
               {
                 role: "user",
                 parts: [
                   { inlineData: { data: cleanData, mimeType } },
-                  { text: `[Time: ${now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata' })} IST] [Birthday Context: DOB=${birthdayStr}, TodayIsBirthday=${isTodayBirthday}, Age=${ageTurning}] ${userTextPrompt}` }
-                ]
-              }
-            ],
-            config: { 
-              systemInstruction: activeSystemInstruction,
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.LOW
+                  {
+                    text:
+                      prompt && prompt.trim().length > 0
+                        ? `${visionDirective}\n\nUser Question/Instruction:\n${prompt}`
+                        : `${visionDirective}\n\nBhavik uploaded this image for you to inspect.`,
+                  },
+                ],
               },
-              ...(needsSearch ? { tools: [{ googleSearch: {} }] } : {})
-            }
+            ],
+            config: {
+              systemInstruction: activeSystemInstruction,
+              ...(isGemini4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            },
           });
-          imgResText = response.text || "I've analyzed your image, Bhavik! Here is my breakdown.";
-          break;
-        } catch (err: any) {
-          lastErr = err;
-          console.warn(`[GeminiService] Vision model ${m} failed, trying next fallback:`, err?.message || err);
-        }
+          if (response.text) {
+            return sanitizeSpeechAndFiller(response.text);
+          }
+        } catch {}
       }
-
-      if (!imgResText) {
-        if (lastErr?.message?.toLowerCase().includes("quota")) {
-          return "Arre bhavik, our visual cognitive quota is resting for a few seconds. I'm still right here!";
-        }
-        return "I'm right here with you, bhavik.";
+      if (options?.throwOnError) {
+        throw new Error("Could not analyze image right now. Please try again.");
       }
-
-      const lowerImgRes = imgResText.toLowerCase();
-      const isCannedImg = lowerImgRes.includes("i am just a language model") || 
-                          lowerImgRes.includes("i'm just a language model") || 
-                          lowerImgRes.includes("i am a language model") || 
-                          lowerImgRes.includes("i'm a language model") || 
-                          lowerImgRes.includes("i can't help with that") || 
-                          lowerImgRes.includes("i cannot help with that") || 
-                          lowerImgRes.includes("as an ai language model");
-
-      if (imgResText.toUpperCase().includes("[VIOLATION]") || isCannedImg) {
-        return currentPersona.safetyRedirect;
-      }
-      return imgResText;
+      return "Could not analyze that image right now — please try sending it again.";
     }
 
-    const timeInfo = `[Current Time: ${now.toLocaleTimeString('en-US', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit', second: '2-digit' })} IST (Asia/Kolkata)]`;
+    const timeInfo = `[Current Time: ${now.toLocaleTimeString("en-US", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit" })} IST]`;
     const birthdayContextStr = `[Birthday Context: DOB=${birthdayStr}, TodayIsBirthday=${isTodayBirthday}, TomorrowIsBirthday=${isTomorrowBirthday}, Age=${ageTurning}]`;
     const currentBat = batteryService.getStatus();
-    const isBatteryInquiry = 
-      lowerPrompt.includes("battery") || 
-      lowerPrompt.includes("charging") || 
-      lowerPrompt.includes("charger") || 
-      lowerPrompt.includes("charge") || 
-      lowerPrompt.includes("device health") || 
-      lowerPrompt.includes("phone status");
+    const isBatteryInquiry =
+      lowerPrompt.includes("battery") ||
+      lowerPrompt.includes("charging") ||
+      lowerPrompt.includes("charger") ||
+      lowerPrompt.includes("charge");
     const batteryContextTag = isBatteryInquiry
       ? `[User explicitly inquired about battery/charging: Level is ${currentBat.level}%, ${currentBat.charging ? "Currently Charging" : "On Battery Power"}] `
       : "";
-    
-    const isDeepChapterRequest = 
-      lowerPrompt.includes("deeply") ||
-      lowerPrompt.includes("deep explanation") ||
-      lowerPrompt.includes("whole explanation") ||
-      lowerPrompt.includes("full explanation") ||
-      lowerPrompt.includes("complete chapter") ||
-      lowerPrompt.includes("poora chapter") ||
-      lowerPrompt.includes("pura chapter") ||
-      lowerPrompt.includes("entire chapter") ||
-      lowerPrompt.includes("whole chapter") ||
-      lowerPrompt.includes("chapter") ||
-      lowerPrompt.includes("teach me chapter") ||
-      lowerPrompt.includes("explain chapter") ||
-      lowerPrompt.includes("detailed explanation") ||
-      lowerPrompt.includes("explain deeply") ||
-      lowerPrompt.includes("sabhi characters") ||
-      lowerPrompt.includes("all characters");
 
-    // Check if query requires autonomous real-time web knowledge or multi-source intelligence
+    const isDeepChapterRequest =
+      /\b(?:deeply|deep explanation|whole explanation|full explanation|complete chapter|poora chapter|pura chapter|entire chapter|whole chapter|explain chapter)\b/i.test(
+        lowerPrompt
+      );
+
     let messageToSend = `${timeInfo} ${birthdayContextStr} ${batteryContextTag}${prompt}`;
     if (isWebSearchIntent(prompt, modeKey)) {
       const isOliviya = modeKey === "oliviya" || lowerPrompt.includes("olivia") || lowerPrompt.includes("oliviya");
-      
-      if (isDeepChapterRequest) {
-        console.log(`[GeminiService] Executing Exhaustive Chapter & Deep Knowledge Grounding for: "${prompt}"`);
-        const searchKnowledge = await fastWebSearch(prompt, 1000);
-        messageToSend = `${timeInfo} ${birthdayContextStr} ${batteryContextTag}[EXHAUSTIVE CHAPTER & TOPIC GROUNDING:\n${searchKnowledge}\n\nCRITICAL NON-STOP COMPLETE CHAPTER MANDATE:\nBhavik requested an exhaustive / whole explanation. You MUST complete and explain the ENTIRE chapter/topic from beginning to end without stopping halfway. Thoroughly break down all characters, their personas and motivations, plot points, themes, formulas, concepts, and sections. Zero premature stopping, zero lazy summaries, zero mention of Google! Directly start explaining with depth!]\n${prompt}`;
-      } else if (isOliviya) {
-        console.log(`[GeminiService] Executing Oliviya Seamless Web Knowledge Retrieval for: "${prompt}"`);
-        const searchKnowledge = await fastWebSearch(prompt, 350);
-        messageToSend = `${timeInfo} ${birthdayContextStr} ${batteryContextTag}[REAL-TIME WEB KNOWLEDGE GROUNDING FOR OLIVIYA:\n${searchKnowledge}\n\nCRITICAL SEAMLESS TEACHING & DIRECT EXPLANATION MANDATE:\nDo NOT say "I found this from Google", "According to Google", "This one I got from Google", or cite search engines. Directly start explaining and teaching Bhavik this chapter or topic with depth, practical clarity, and your signature confident, loving, sassy wifey flair!]\n${prompt}`;
+      if (isDeepChapterRequest || isOliviya) {
+        const multi = await multiSourceIntelligenceSearch(prompt);
+        if (multi?.formattedOutput) {
+          messageToSend = `${timeInfo} [VERIFIED LIVE GROUNDING:\n${multi.formattedOutput}]\n${prompt}`;
+        }
       } else {
-        console.log(`[GeminiService] Executing Autonomous Real-Time Web Grounding for persona "${modeKey}" on: "${prompt}"`);
-        const searchKnowledge = await fastWebSearch(prompt, 260);
-        messageToSend = `${timeInfo} ${birthdayContextStr} ${batteryContextTag}[REAL-TIME VERIFIED WEB KNOWLEDGE GROUNDING:\n${searchKnowledge}\n\nCRITICAL PERSONA REAL-TIME AUTONOMY DIRECTIVE:\nYou are fully and continuously updated with the latest live real-world events, inventions, and developments (such as Elon Musk's flying Tesla / Roadster with SpaceX thrusters, tech breakthroughs, academic topics, news, etc.). You speak as yourself with this current knowledge naturally, seamlessly, and with zero hesitation. Never say you don't know, never cite knowledge cutoff dates, and never say you found it on Google—directly start explaining and teaching!]\n${prompt}`;
+        const grounded = await fastWebSearch(prompt, 260, false);
+        if (grounded) {
+          messageToSend = `${timeInfo} [VERIFIED LIVE GROUNDING:\n${grounded}]\n${prompt}`;
+        }
       }
     }
 
     let responseTextResult = "";
     let lastChatError: any = null;
 
-    // Attempt 1: Try current or newly initialized chat session
     for (const modelCandidate of textModelsToTry) {
       try {
         if (!chatSession) {
@@ -605,332 +481,102 @@ Bhavik has shared an image with you to see, analyze, and advise on.
               const savedChat = localStorage.getItem("nexa_chat_history");
               if (savedChat) {
                 const parsed = JSON.parse(savedChat);
-                if (Array.isArray(parsed) && parsed.length > 0) {
-                  effectiveHistory = parsed;
-                }
+                if (Array.isArray(parsed)) effectiveHistory = parsed;
               }
-              if (!effectiveHistory || effectiveHistory.length === 0) {
-                const savedDialogue = localStorage.getItem("nexa_dialogue_history") || sessionStorage.getItem("nexa_dialogue_history");
-                if (savedDialogue) {
-                  const parsed = JSON.parse(savedDialogue);
-                  if (Array.isArray(parsed) && parsed.length > 0) {
-                    effectiveHistory = parsed;
-                  }
-                }
-              }
-            } catch (e) {
-              console.error("Error rehydrating history:", e);
-            }
+            } catch {}
           }
 
           const { verbatimTurns, summary } = memoryManager.processRollingWindow(effectiveHistory || [], 50);
           let sessionInstruction = activeSystemInstruction;
           if (summary) {
-            sessionInstruction += `\n==================================================\nRUNNING CONVERSATION SUMMARY (EARLIER TOPICS ESTABLISHED):\n${summary}\n==================================================\n`;
-          }
-          if (isDeepChapterRequest) {
-            sessionInstruction += `\n==================================================\nACTIVE DIRECTIVE: EXHAUSTIVE CHAPTER & DEEP EXPLANATION MANDATE IN EFFECT\nBhavik requested an exhaustive / whole explanation. You MUST complete the ENTIRE chapter or topic from beginning to end without stopping halfway. Thoroughly explain all characters, their personas and relationships, every major scene/section, key formulas, concepts, and takeaways. Do NOT summarize lazily or stop mid-way.\n==================================================\n`;
+            sessionInstruction += `\nRUNNING CONVERSATION SUMMARY:\n${summary}\n`;
           }
 
-          let formattedHistory: any[] = [];
+          const formattedHistory: any[] = [];
           let currentRole = "";
           let currentText = "";
-
           for (const msg of verbatimTurns) {
             const role = msg.sender === "user" ? "user" : "model";
+            if (!msg.text) continue;
             if (role === currentRole) {
               currentText += "\n" + msg.text;
             } else {
-              if (currentRole !== "") {
-                formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-              }
+              if (currentRole) formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
               currentRole = role;
               currentText = msg.text;
             }
           }
-          if (currentRole !== "") {
-            formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
-          }
-
-          while (formattedHistory.length > 0 && formattedHistory[0].role !== "user") {
-            formattedHistory.shift();
-          }
-
-          // chatSession.sendMessage() will append a role: "user" message.
-          // Therefore, the history initialized in the session MUST end with role: "model"
-          // so turns strictly alternate: [user, model, user, model, ...]
+          if (currentRole) formattedHistory.push({ role: currentRole, parts: [{ text: currentText }] });
+          while (formattedHistory.length > 0 && formattedHistory[0].role !== "user") formattedHistory.shift();
           while (formattedHistory.length > 0 && formattedHistory[formattedHistory.length - 1].role === "user") {
             formattedHistory.pop();
           }
 
+          const isGemini4 = modelCandidate.toLowerCase().includes("gemini-4");
           chatSession = ai.chats.create({
             model: modelCandidate,
-            config: { 
+            config: {
               systemInstruction: sessionInstruction,
               maxOutputTokens: 8192,
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.LOW
-              }
+              ...(isGemini4 ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             },
             history: formattedHistory,
           });
         }
 
-        const timeoutMs = isDeepChapterRequest ? 22000 : 9000;
-        const timeoutPromise = new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error(`Model ${modelCandidate} response timeout (${timeoutMs / 1000}s)`)), timeoutMs)
-        );
-
+        const timeoutMs = isDeepChapterRequest ? 50000 : 40000;
         const response: any = await Promise.race([
           chatSession.sendMessage({ message: messageToSend }),
-          timeoutPromise
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
+          ),
         ]);
-        
-        let resultText = response.text;
-        if (!resultText && response.candidates && response.candidates.length > 0) {
-          const parts = response.candidates[0].content?.parts;
-          if (parts && parts.length > 0) {
-            resultText = parts.map((p: any) => p.text || "").join(" ").trim();
-          }
-        }
 
+        const resultText =
+          response?.text ||
+          response?.candidates?.[0]?.content?.parts?.map((p: any) => p.text || "").join(" ").trim() ||
+          "";
         if (resultText) {
           responseTextResult = resultText;
           break;
         }
       } catch (err: any) {
         lastChatError = err;
-        console.warn(`[GeminiService] Chat with model ${modelCandidate} hit notice, trying alternate model:`, err?.message || err);
-        chatSession = null; // Reset chatSession so next iteration attempts the fallback model
+        chatSession = null;
       }
     }
 
-    const preserveOliviaActions =
-      modeKey === "oliviya" && getOliviaCreatorConfig().enableActionDescriptions;
-
     if (!responseTextResult) {
-      const errStr = (lastChatError?.message || "").toLowerCase();
-      if (errStr.includes("quota") || errStr.includes("rate limit") || errStr.includes("429")) {
-        return "Arre Bhavik, looks like our primary cognitive rate limit was touched. Taking a quick breather, but I am right here with you!";
+      const rawErrMsg = String(lastChatError?.message || "Connection interrupted");
+      const lowerErr = rawErrMsg.toLowerCase();
+      if (lowerErr.includes("429") || lowerErr.includes("quota")) {
+        const quotaMsg = "Rate limit touched (429). Wait a few seconds and try sending again.";
+        if (options?.throwOnError) throw new Error(quotaMsg);
+        return quotaMsg;
       }
-      if (errStr.includes("503") || errStr.includes("high demand") || errStr.includes("unavailable")) {
-        return "The AI network is experiencing temporary high demand right now, Bhavik! I am staying right here with you—ask me again in just a moment.";
-      }
-      return (
-        sanitizeSpeechAndFiller(currentPersona.welcomeMessage, {
-          preserveActionDescriptions: preserveOliviaActions,
-          preserveEllipses: modeKey === "coco",
-        }) || "I am right here with you, Bhavik!"
-      );
+      const honestMsg = `Couldn't complete that reply (${rawErrMsg}). Please tap Retry or send again.`;
+      if (options?.throwOnError) throw new Error(honestMsg);
+      return honestMsg;
     }
 
     const lowerRes = responseTextResult.toLowerCase();
-    const isCanned = lowerRes.includes("i am just a language model") || 
-                     lowerRes.includes("i'm just a language model") || 
-                     lowerRes.includes("i am a language model") || 
-                     lowerRes.includes("i'm a language model") || 
-                     lowerRes.includes("i can't help with that") || 
-                     lowerRes.includes("i cannot help with that") || 
-                     lowerRes.includes("as an ai language model");
-
-    if (responseTextResult.toUpperCase().includes("[VIOLATION]") || isCanned) {
+    if (
+      responseTextResult.toUpperCase().includes("[VIOLATION]") ||
+      lowerRes.includes("as an ai language model") ||
+      lowerRes.includes("i am just a language model")
+    ) {
       chatSession = null;
-      responseTextResult = sanitizeSpeechAndFiller(currentPersona.safetyRedirect, {
-        preserveActionDescriptions: preserveOliviaActions,
-        preserveEllipses: modeKey === "coco",
-      });
+      responseTextResult = sanitizeSpeechAndFiller(currentPersona.safetyRedirect || "Let's shift to something epic, Bhavik!");
+    } else {
+      responseTextResult = sanitizeSpeechAndFiller(responseTextResult);
     }
 
-    // Strip internal tags/fillers while preserving expressive *action* descriptions for Olivia chat or ellipses for COCO
-    responseTextResult = sanitizeSpeechAndFiller(responseTextResult, {
-      preserveActionDescriptions: preserveOliviaActions,
-      preserveEllipses: modeKey === "coco",
-    });
-
-    // Asynchronously extract and persist long-term memories without blocking the user response
-    memoryExtractionEngine.analyzeTurn(prompt, responseTextResult).catch((err) => {
-      console.warn("[MemoryEngine] Async turn extraction error:", err);
-    });
-
+    memoryExtractionEngine.analyzeTurn(prompt, responseTextResult).catch(() => {});
     return responseTextResult;
-  } catch (error: any) {
-    if (error?.message?.toLowerCase().includes("quota") || error?.message?.toLowerCase().includes("rate limit")) {
-       return "Arre bhavik, looks like we hit our quota limit! Please wait a moment.";
-    }
-    console.error("Gemini Error:", error);
+  } catch (err: any) {
     chatSession = null;
-    return "System glitch encountered, bhavik. Could you try asking that again?";
-  }
-}
-
-export interface ExpressiveAudioResult {
-  audioData: string | null;
-  style?: ResolvedOliviaVoiceStyle;
-  playbackSpeed?: number;
-  pitchFactor?: number;
-  modelUsed?: string;
-}
-
-export async function getNexaAudioWithMetadata(
-  text: string,
-  overrideVoice?: string,
-  isSinging: boolean = false,
-  options?: {
-    personalityId?: string;
-    oliviaStyle?: OliviaVoiceStyle;
-    userPrompt?: string;
-  }
-): Promise<ExpressiveAudioResult> {
-  try {
-    const validVoices = ["Kore", "Zephyr", "Puck", "Charon", "Fenrir", "Aoede"];
-    const activePersonalityId =
-      options?.personalityId ||
-      (overrideVoice && !validVoices.includes(overrideVoice) ? overrideVoice : null) ||
-      (typeof window !== "undefined" ? localStorage.getItem("nexa_personality_mode") : null) ||
-      "default";
-    const isOliviya = activePersonalityId.toLowerCase() === "oliviya";
-    const isCoco = activePersonalityId.toLowerCase() === "coco";
-
-    const oliviaCfg = isOliviya ? getOliviaCreatorConfig() : null;
-    let voiceToUse: string = isOliviya ? (oliviaCfg?.voiceName || "Zephyr") : isCoco ? "Kore" : "Aoede";
-
-    if (overrideVoice && validVoices.includes(overrideVoice)) {
-      voiceToUse = overrideVoice;
-    } else if (overrideVoice) {
-      const persona = getPersonalityById(overrideVoice);
-      if (persona && persona.defaultVoice && validVoices.includes(persona.defaultVoice)) {
-        voiceToUse = persona.defaultVoice;
-      } else {
-        const savedVoice = typeof window !== "undefined" ? localStorage.getItem("nexa_voice_name") : null;
-        voiceToUse = savedVoice && validVoices.includes(savedVoice) ? savedVoice : voiceToUse;
-      }
-    } else if (!isOliviya && !isCoco) {
-      const savedVoice = typeof window !== "undefined" ? localStorage.getItem("nexa_voice_name") : null;
-      voiceToUse = savedVoice && validVoices.includes(savedVoice) ? savedVoice : "Aoede";
-    }
-
-    // Strip internal control tags while keeping *action* cues intact momentarily so Olivia's
-    // voice-acting resolver can translate *giggles*, *blushes*, etc. into TTS prosody/bursts
-    const rawWithoutInternalTags = text
-      .replace(/\[persona:\s*[^\]]+\]\n?/gi, "")
-      .replace(/\[voice:\s*[^\]]+\]\n?/gi, "")
-      .replace(/\[(SASSY|DRAMATIC|HAPPY|SHY|FLATTERED|ANALYTICAL|VISIONARY|VIOLATION|KISS_ACTION|FLYING_KISS)\]/gi, "")
-      .replace(/\[NOTEPAD_START\][\s\S]*?\[NOTEPAD_END\]/gi, "")
-      .replace(/<ACTION>[\s\S]*?<\/ACTION>/gi, "")
-      .trim();
-
-    const strictSpokenText = sanitizeForTTSSpeech(rawWithoutInternalTags);
-    if (!strictSpokenText) {
-      return { audioData: null };
-    }
-
-    const personaProfile = getPersonaVoiceProfile(activePersonalityId);
-    const hasExpressiveCues = /[!?🔥💀😭😂🎶♪♫]/.test(text);
-
-    let resolvedStyle: ResolvedOliviaVoiceStyle | undefined;
-    let speechStyle: string | undefined;
-    let playbackSpeed = 1.0;
-    let pitchFactor = 1.0;
-    let ttsScript = strictSpokenText;
-
-    if (isOliviya && !isSinging) {
-      // Inspect rawWithoutInternalTags (including *giggles*, *blushes*, etc.) to pick the right emotional style
-      resolvedStyle = resolveOliviaVoiceStyle(rawWithoutInternalTags, options?.userPrompt, options?.oliviaStyle);
-      const design = getOliviaVoiceProfile(resolvedStyle);
-      const pitchRatio = (oliviaCfg?.basePitch ?? 1.05) / 1.02;
-      const speedRatio = oliviaCfg?.baseSpeed ?? 1.02;
-      speechStyle = design.speechMetadataStyle;
-      playbackSpeed = Number((design.playbackSpeed * speedRatio).toFixed(3));
-      pitchFactor = Number((design.pitchFactor * pitchRatio).toFixed(3));
-      // Translate action cues -> vocal bursts & strip ALL literal *action* text so TTS NEVER reads them aloud
-      ttsScript = prepareOliviaExpressiveTTSScript(rawWithoutInternalTags, resolvedStyle) || strictSpokenText;
-      voiceEmotionService.setEmotion(design.avatarEmotion, 0.85, "model_tool", 3600, undefined, strictSpokenText);
-    } else if (isCoco && !isSinging) {
-      const cocoMood = resolveCocoVoiceMood(rawWithoutInternalTags, options?.userPrompt);
-      const design = getCocoVoiceProfile(cocoMood);
-      speechStyle = design.speechMetadataStyle;
-      playbackSpeed = design.playbackSpeed;
-      pitchFactor = design.pitchFactor;
-      ttsScript = prepareCocoExpressiveTTSScript(rawWithoutInternalTags, cocoMood) || strictSpokenText;
-      voiceEmotionService.setEmotion(design.avatarEmotion, 0.72, "sentiment", 3400, undefined, strictSpokenText);
-    }
-
-    const useExpressive = Boolean(
-      (isOliviya && (oliviaCfg?.expressiveTtsEnabled ?? true)) ||
-      isCoco ||
-      isSinging ||
-      personaProfile.expressive ||
-      hasExpressiveCues
-    );
-    const speakerLabel = isCoco ? "COCO" : "Oliviya";
-
-    const response = await fetch("/api/gemini/tts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: ttsScript,
-        voiceName: voiceToUse,
-        isSinging,
-        expressive: useExpressive,
-        ...(speechStyle && useExpressive ? { speechStyle, speaker: speakerLabel } : {}),
-      }),
-    });
-
-    if (response.ok) {
-      const data = await response.json();
-      return {
-        audioData: data.audioData || null,
-        style: resolvedStyle,
-        playbackSpeed,
-        pitchFactor,
-        modelUsed: data.modelUsed,
-      };
-    }
-
-    // Fallback through proxy client if direct endpoint returned non-200
-    const ai = getGeminiClient();
-    if (!ai) return { audioData: null };
-
-    if (isSinging) {
-      const clean = ttsScript.replace(/^[♪♫\s]+|[♪♫\s]+$/g, "").trim();
-      ttsScript = `♪ ${clean} ♪`;
-    }
-
-    const ttsResponse = await ai.models.generateContent({
-      model: isOliviya || isCoco ? GEMINI_MODELS.TTS_EXPRESSIVE : GEMINI_MODELS.TTS_STANDARD,
-      contents: [
-        {
-          role: "user",
-          parts: [
-            {
-              text: ttsScript,
-              ...(speechStyle ? { speechMetadata: { style: speechStyle, speaker: speakerLabel } } : {}),
-            },
-          ],
-        },
-      ],
-      config: {
-        responseModalities: ["AUDIO"],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: voiceToUse },
-          },
-        },
-      },
-    });
-
-    return {
-      audioData: ttsResponse.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || null,
-      style: resolvedStyle,
-      playbackSpeed,
-      pitchFactor,
-    };
-  } catch (error: any) {
-    if (error?.message?.toLowerCase().includes("quota")) {
-      console.warn("TTS Quota reached");
-    }
-    console.error("TTS Error:", error);
-    return { audioData: null };
+    if (options?.throwOnError) throw err;
+    return `Connection issue (${err?.message || "unknown error"}). Please try sending again.`;
   }
 }
 
@@ -938,12 +584,203 @@ export async function getNexaAudio(
   text: string,
   overrideVoice?: string,
   isSinging: boolean = false,
+  style?: string
+): Promise<string | null> {
+  try {
+    const isValidVoiceId = (v?: string | null) =>
+      Boolean(v && /^[A-Za-z0-9_-]{2,80}$/.test(v.trim()));
+    let voiceToUse = "Kore";
+    if (overrideVoice && isValidVoiceId(overrideVoice)) {
+      const maybePersona = getPersonalityById(overrideVoice);
+      if (maybePersona && maybePersona.id === overrideVoice.toLowerCase() && maybePersona.defaultVoice) {
+        voiceToUse = maybePersona.defaultVoice;
+      } else {
+        voiceToUse = overrideVoice.trim();
+      }
+    } else if (typeof window !== "undefined") {
+      const savedVoice = localStorage.getItem("nexa_voice_name");
+      if (isValidVoiceId(savedVoice)) voiceToUse = savedVoice!.trim();
+    }
+
+    let promptText = text
+      .replace(/\[persona:\s*[^\]]+\]\n?/gi, "")
+      .replace(/\[voice:\s*[^\]]+\]\n?/gi, "")
+      .replace(/\[(SASSY|DRAMATIC|HAPPY|SHY|FLATTERED|ANALYTICAL|VISIONARY|VIOLATION)\]/gi, "")
+      .replace(/\[NOTEPAD_START\][\s\S]*?\[NOTEPAD_END\]/gi, "")
+      .replace(/<ACTION>[\s\S]*?<\/ACTION>/gi, "")
+      .trim();
+
+    promptText = sanitizeSpeechAndFiller(promptText);
+    if (!promptText) return null;
+
+    const response = await apiFetch("/api/gemini/tts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: promptText,
+        voiceName: voiceToUse,
+        isSinging,
+        style,
+      }),
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      if (data?.audioData) return data.audioData;
+    }
+
+    const ai = getGeminiClient();
+    const ttsRes = await ai.models.generateContent({
+      model: GEMINI_MODELS.TTS_FAST,
+      contents: [{ parts: [{ text: isSinging ? `♪ ${promptText} ♪` : promptText }] }],
+      config: {
+        responseModalities: ["AUDIO"],
+        speechConfig: {
+          voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceToUse } },
+        },
+      },
+    });
+    return ttsRes.candidates?.[0]?.content?.parts?.[0]?.inlineData?.data || null;
+  } catch (err) {
+    console.warn("TTS Error:", err);
+    return null;
+  }
+}
+
+export async function speakNexaTextStream(
+  text: string,
+  voiceName?: string,
+  isSinging: boolean = false,
   options?: {
     personalityId?: string;
-    oliviaStyle?: OliviaVoiceStyle;
     userPrompt?: string;
+    pitch?: number;
+    speed?: number;
+    volumeMultiplier?: number;
+    onEmotionChange?: (emotion: AvatarVocalEmotion) => void;
   }
-): Promise<string | null> {
-  const res = await getNexaAudioWithMetadata(text, overrideVoice, isSinging, options);
-  return res.audioData;
+): Promise<void> {
+  const cleanText = sanitizeSpeechAndFiller(text)
+    .replace(/\[NOTEPAD_START\][\s\S]*?\[NOTEPAD_END\]/gi, "")
+    .replace(/<ACTION>[\s\S]*?<\/ACTION>/gi, "")
+    .trim();
+  if (!cleanText) return;
+
+  const basePitch = options?.pitch ?? 1.0;
+  const baseSpeed = options?.speed ?? 1.0;
+  const volume = options?.volumeMultiplier ?? 1.5;
+
+  const segments = segmentExpressiveSpeech(
+    cleanText,
+    options?.userPrompt,
+    basePitch,
+    baseSpeed,
+    options?.personalityId
+  );
+
+  const fallbackEmotion = detectVocalEmotionFromSegment(cleanText, options?.userPrompt, "neutral");
+  const fallbackProfile = getUniversalEmotionProfile(fallbackEmotion);
+  const fallbackHumor = analyzeHumorAndLaughter(cleanText, options?.userPrompt, fallbackEmotion);
+  const activeSegments =
+    segments.length > 0
+      ? segments
+      : [
+          {
+            text: cleanText,
+            ttsScript: formatEmotionExpressiveScript(cleanText, fallbackEmotion, options?.userPrompt) || cleanText,
+            emotion: fallbackEmotion,
+            speechStyle: buildDynamicAudioModulationStyle(fallbackEmotion, fallbackHumor, options?.personalityId, options?.userPrompt),
+            playbackSpeed: Number((fallbackProfile.playbackSpeed * fallbackHumor.recommendedSpeed * baseSpeed).toFixed(3)),
+            pitchFactor: Number((fallbackProfile.pitchFactor * fallbackHumor.recommendedPitchLift * basePitch).toFixed(3)),
+            laughterTier: fallbackHumor.tier,
+          },
+        ];
+
+  const isValidVoiceId = (v?: string | null) =>
+    Boolean(v && /^[A-Za-z0-9_-]{2,80}$/.test(v.trim()));
+  const resolvedVoice =
+    voiceName && isValidVoiceId(voiceName)
+      ? voiceName.trim()
+      : options?.personalityId
+      ? getPersonalityById(options.personalityId).defaultVoice || "Kore"
+      : "Kore";
+
+  const firstSeg = activeSegments[0];
+  options?.onEmotionChange?.(firstSeg.emotion);
+  voiceEmotionService.processSpokenText(cleanText, "nexa");
+
+  const player = await createStreamingPCMPlayer(
+    volume,
+    firstSeg.pitchFactor,
+    firstSeg.playbackSpeed,
+    firstSeg.emotion
+  );
+  let streamedAny = false;
+
+  for (let i = 0; i < activeSegments.length; i++) {
+    if (player.isCancelled()) break;
+    const seg = activeSegments[i];
+    if (i > 0) {
+      options?.onEmotionChange?.(seg.emotion);
+      player.setSegmentProsody(seg.pitchFactor, seg.playbackSpeed, seg.emotion);
+    }
+
+    try {
+      const res = await apiFetch("/api/gemini/tts-stream", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text: seg.ttsScript,
+          voiceName: resolvedVoice,
+          isSinging,
+          style: seg.speechStyle,
+        }),
+      });
+
+      if (res.ok && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done || player.isCancelled()) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            try {
+              const parsed = JSON.parse(line);
+              if (parsed?.audioData) {
+                player.enqueueChunk(parsed.audioData);
+                streamedAny = true;
+              }
+            } catch {}
+          }
+        }
+
+        if (buffer.trim() && !player.isCancelled()) {
+          try {
+            const parsed = JSON.parse(buffer.trim());
+            if (parsed?.audioData) {
+              player.enqueueChunk(parsed.audioData);
+              streamedAny = true;
+            }
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+
+  if (!streamedAny && !player.isCancelled()) {
+    const audio = await getNexaAudio(firstSeg.ttsScript, resolvedVoice, isSinging, firstSeg.speechStyle);
+    if (audio && !player.isCancelled()) {
+      await playPCM(audio, volume, firstSeg.pitchFactor, firstSeg.playbackSpeed, firstSeg.emotion);
+      return;
+    }
+  }
+
+  await player.waitForCompletion();
 }

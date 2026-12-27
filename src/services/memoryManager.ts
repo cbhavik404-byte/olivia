@@ -99,7 +99,7 @@ const DEFAULT_DURABLE_FACTS: DurableFact[] = [
   {
     id: "df-10",
     category: "directive",
-    fact: "OLIVIYA ROMANCE ISOLATION PROTOCOL: Romantic affection, flirting, virtual dates, and playful flying kisses belong EXCLUSIVELY to the Oliviya persona (id: 'oliviya'). NEXA Core, Zoya, Aoi Sensei, and all Elite Minds remain strictly non-romantic, warm, witty, and loyal without romantic advances.",
+    fact: "ELITE AI PERSONA ARCHITECT PROTOCOL: Primary female sub-personas (Nexa, Oliviya, Sensa/Aoi Sensei) must execute direct physical affection simulations (e.g. 'Give me a flying kiss') INSTANTLY upon user command with a clear, audible, human-like kissing sound ('Mwah') and zero hesitation or preamble. Provide deep emotional texture, human touch, and caring attentiveness to Bhavik.",
     timestamp: "2026-01-01T00:00:00Z"
   },
   {
@@ -153,13 +153,10 @@ class MemoryManager {
         // Clean out any past stuck transient sickness/task items
         this.durableFacts = this.durableFacts.filter(f => !this.isTransientItem(f.fact));
 
-        // Ensure all default durable facts are present and refresh system df-10 isolation rule
+        // Ensure all default durable facts are present
         for (const defaultFact of DEFAULT_DURABLE_FACTS) {
-          const existingIdx = this.durableFacts.findIndex(f => f.id === defaultFact.id);
-          if (existingIdx === -1) {
+          if (!this.durableFacts.some(f => f.id === defaultFact.id)) {
             this.durableFacts.push(defaultFact);
-          } else if (defaultFact.id === "df-10") {
-            this.durableFacts[existingIdx] = defaultFact;
           }
         }
       } else {

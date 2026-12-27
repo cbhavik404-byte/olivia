@@ -1,216 +1,198 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-function resolveDataDir(): string {
-  const preferred = path.join(__dirname, '.nexa-data');
-  try {
-    if (!fs.existsSync(preferred)) {
-      fs.mkdirSync(preferred, { recursive: true });
-    }
-    fs.accessSync(preferred, fs.constants.W_OK);
-    return preferred;
-  } catch {
-    const fallback = path.join(os.tmpdir(), '.nexa-data');
-    if (!fs.existsSync(fallback)) {
-      fs.mkdirSync(fallback, { recursive: true });
-    }
-    return fallback;
-  }
-}
-
-const DATA_DIR = resolveDataDir();
+const DATA_DIR = path.join(__dirname, '.nexa-data');
 const DB_PATH = path.join(DATA_DIR, 'nexa.db');
+const ACCESS_VAULT_PATH = path.join(DATA_DIR, 'access-vault.json');
+
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
 
 const db = new Database(DB_PATH);
 db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+db.pragma('synchronous = NORMAL');
 
-// Initialize persistent relational tables
 db.exec(`
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updatedAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS access_invites (
+    id TEXT PRIMARY KEY,
+    tokenHash TEXT NOT NULL UNIQUE,
+    tokenPreview TEXT,
+    recipientName TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    allowMultiDevice INTEGER NOT NULL DEFAULT 0,
+    targetView TEXT DEFAULT '',
+    boundDeviceFingerprint TEXT,
+    boundDeviceLabel TEXT,
+    blockedAttempts INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL,
+    activatedAt TEXT,
+    expiresAt TEXT,
+    lastAccessedAt TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS access_sessions (
+    token TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    inviteId TEXT,
+    deviceFingerprint TEXT,
+    createdAt TEXT NOT NULL,
+    expiresAt TEXT
+  );
+
   CREATE TABLE IF NOT EXISTS memories (
     id TEXT PRIMARY KEY,
     userId TEXT NOT NULL DEFAULT 'bhavik-core',
     title TEXT NOT NULL,
     content TEXT NOT NULL,
-    category TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'Active',
     tags TEXT NOT NULL DEFAULT '[]',
-    source TEXT NOT NULL DEFAULT 'Manual',
+    source TEXT NOT NULL DEFAULT 'Automatic',
     status TEXT NOT NULL DEFAULT 'Active',
-    verificationStatus TEXT NOT NULL DEFAULT 'UserVerified',
-    confidence REAL,
+    verificationStatus TEXT NOT NULL DEFAULT 'AIExtracted',
+    confidence REAL NOT NULL DEFAULT 0.9,
+    tier TEXT DEFAULT 'long_term',
+    resolutionStatus TEXT DEFAULT 'active',
+    projectName TEXT,
+    personalityId TEXT DEFAULT 'shared',
+    embedding TEXT,
+    embeddingModel TEXT,
     createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL,
     lastRecalledAt TEXT,
-    recallCount INTEGER NOT NULL DEFAULT 0,
-    relatedMemoryIds TEXT NOT NULL DEFAULT '[]',
-    sourceConversationId TEXT,
-    tier TEXT NOT NULL DEFAULT 'long_term',
-    projectId TEXT,
-    projectName TEXT,
-    personalityId TEXT NOT NULL DEFAULT 'shared',
-    resolutionStatus TEXT NOT NULL DEFAULT 'open'
+    recallCount INTEGER NOT NULL DEFAULT 0
   );
 
-  CREATE INDEX IF NOT EXISTS idx_memories_tier ON memories(tier);
-  CREATE INDEX IF NOT EXISTS idx_memories_personality ON memories(personalityId);
-  CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(projectId);
-
-  CREATE TABLE IF NOT EXISTS conversation_snapshots (
+  CREATE TABLE IF NOT EXISTS cognitive_briefings (
     id TEXT PRIMARY KEY,
+    windowType TEXT NOT NULL,
+    briefingDate TEXT NOT NULL,
     title TEXT NOT NULL,
-    projectId TEXT,
-    personalityId TEXT NOT NULL DEFAULT 'default',
-    summary TEXT NOT NULL DEFAULT '',
-    turns TEXT NOT NULL DEFAULT '[]',
-    savedAt TEXT NOT NULL
+    executiveSummary TEXT NOT NULL,
+    priorities TEXT NOT NULL DEFAULT '[]',
+    projectHighlights TEXT NOT NULL DEFAULT '[]',
+    researchHighlights TEXT NOT NULL DEFAULT '[]',
+    suggestedActions TEXT NOT NULL DEFAULT '[]',
+    modelUsed TEXT,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    createdAt TEXT NOT NULL
   );
 
-  CREATE TABLE IF NOT EXISTS personality_language_configs (
-    personalityId TEXT PRIMARY KEY,
-    languageRegister TEXT NOT NULL DEFAULT 'casual',
-    profanityLevel INTEGER NOT NULL DEFAULT 1,
-    allowSlang INTEGER NOT NULL DEFAULT 1,
+  CREATE TABLE IF NOT EXISTS research_loops (
+    id TEXT PRIMARY KEY,
+    topic TEXT NOT NULL,
+    objective TEXT DEFAULT '',
+    intervalMinutes INTEGER NOT NULL DEFAULT 180,
+    autoArchiveToMemory INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'active',
+    runCount INTEGER NOT NULL DEFAULT 0,
+    lastRunAt TEXT,
+    nextRunAt TEXT,
+    lastError TEXT,
+    createdAt TEXT NOT NULL,
     updatedAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS research_findings (
+    id TEXT PRIMARY KEY,
+    loopId TEXT NOT NULL,
+    headline TEXT NOT NULL,
+    synthesis TEXT NOT NULL,
+    architectureTakeaways TEXT NOT NULL DEFAULT '[]',
+    sources TEXT NOT NULL DEFAULT '[]',
+    savedMemoryId TEXT,
+    createdAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS news_articles (
+    id TEXT PRIMARY KEY,
+    headline TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    whyItMatters TEXT DEFAULT '',
+    category TEXT NOT NULL,
+    confidenceStatus TEXT NOT NULL DEFAULT 'CONFIRMED',
+    crossCheckCount INTEGER NOT NULL DEFAULT 1,
+    publishedAt TEXT NOT NULL,
+    eventTime TEXT,
+    sourceLinks TEXT NOT NULL DEFAULT '[]',
+    createdAt TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS personality_knowledge (
     id TEXT PRIMARY KEY,
     personalityId TEXT NOT NULL,
+    layer TEXT NOT NULL DEFAULT 'knowledge_update',
     topic TEXT NOT NULL,
     summary TEXT NOT NULL,
-    sourceUrl TEXT NOT NULL DEFAULT '',
-    sourceTitle TEXT NOT NULL DEFAULT '',
-    publishedAt TEXT NOT NULL DEFAULT '',
-    retrievedAt TEXT NOT NULL,
-    contentHash TEXT NOT NULL,
-    version INTEGER NOT NULL DEFAULT 1,
     verificationStatus TEXT NOT NULL DEFAULT 'CONFIRMED',
-    UNIQUE(personalityId, contentHash)
+    sourceDate TEXT,
+    publishedAt TEXT,
+    retrievedAt TEXT NOT NULL,
+    sourceUrl TEXT,
+    sourceTitle TEXT
   );
 
-  CREATE INDEX IF NOT EXISTS idx_knowledge_persona ON personality_knowledge(personalityId, retrievedAt DESC);
-
-  CREATE TABLE IF NOT EXISTS knowledge_update_logs (
+  CREATE TABLE IF NOT EXISTS knowledge_logs (
     id TEXT PRIMARY KEY,
     personalityId TEXT NOT NULL,
     status TEXT NOT NULL,
+    message TEXT NOT NULL,
     itemsAdded INTEGER NOT NULL DEFAULT 0,
     itemsUpdated INTEGER NOT NULL DEFAULT 0,
-    message TEXT NOT NULL,
-    timestamp TEXT NOT NULL
+    createdAt TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS custom_videos (
+    characterId TEXT NOT NULL,
+    slot TEXT NOT NULL,
+    fileName TEXT NOT NULL,
+    mimeType TEXT NOT NULL,
+    mediaType TEXT NOT NULL DEFAULT 'video',
+    urlPath TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    PRIMARY KEY (characterId, slot)
   );
 
   CREATE TABLE IF NOT EXISTS audit_logs (
     id TEXT PRIMARY KEY,
     actionType TEXT NOT NULL,
-    target TEXT NOT NULL,
+    target TEXT,
+    description TEXT,
     status TEXT NOT NULL,
-    confirmedByUser INTEGER NOT NULL DEFAULT 0,
-    details TEXT NOT NULL DEFAULT '',
-    timestamp TEXT NOT NULL
-  );
-
-  CREATE TABLE IF NOT EXISTS api_telemetry (
-    id TEXT PRIMARY KEY,
-    endpoint TEXT NOT NULL,
-    operation TEXT NOT NULL,
-    model TEXT NOT NULL,
-    attemptCount INTEGER NOT NULL DEFAULT 1,
-    fallbackUsed INTEGER NOT NULL DEFAULT 0,
-    latencyMs INTEGER NOT NULL,
-    status TEXT NOT NULL,
-    httpStatus INTEGER NOT NULL,
-    errorMessage TEXT,
-    promptTokens INTEGER,
-    completionTokens INTEGER,
-    totalTokens INTEGER,
-    estimatedCostUsd REAL,
-    costStatus TEXT NOT NULL DEFAULT 'pricing_unavailable',
+    metadata TEXT,
     createdAt TEXT NOT NULL
   );
 
-  CREATE INDEX IF NOT EXISTS idx_api_telemetry_created ON api_telemetry(createdAt DESC);
-
-  CREATE TABLE IF NOT EXISTS news_articles (
+  CREATE TABLE IF NOT EXISTS snapshots (
     id TEXT PRIMARY KEY,
-    headline TEXT NOT NULL,
-    category TEXT NOT NULL,
-    summary TEXT NOT NULL,
-    whyItMatters TEXT NOT NULL DEFAULT '',
-    publishedAt TEXT NOT NULL,
-    eventTime TEXT NOT NULL DEFAULT '',
-    sourceLinks TEXT NOT NULL DEFAULT '[]',
-    confidenceStatus TEXT NOT NULL DEFAULT 'DEVELOPING',
-    crossCheckCount INTEGER NOT NULL DEFAULT 1,
-    contentHash TEXT NOT NULL UNIQUE,
-    createdAt TEXT NOT NULL,
-    updatedAt TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_news_category_pub ON news_articles(category, publishedAt DESC);
-  CREATE INDEX IF NOT EXISTS idx_news_created ON news_articles(createdAt DESC);
-
-  CREATE TABLE IF NOT EXISTS capability_gaps (
-    id TEXT PRIMARY KEY,
-    commandText TEXT NOT NULL,
-    intent TEXT NOT NULL DEFAULT '',
-    reason TEXT NOT NULL,
-    category TEXT NOT NULL DEFAULT 'general',
-    status TEXT NOT NULL DEFAULT 'logged',
-    occurrenceCount INTEGER NOT NULL DEFAULT 1,
-    lastOccurredAt TEXT NOT NULL,
+    label TEXT NOT NULL,
+    payload TEXT NOT NULL,
     createdAt TEXT NOT NULL
   );
-
-  CREATE INDEX IF NOT EXISTS idx_capability_gaps_last ON capability_gaps(lastOccurredAt DESC);
-
-  CREATE TABLE IF NOT EXISTS improvement_backlog (
-    id TEXT PRIMARY KEY,
-    proposedFeature TEXT NOT NULL,
-    whyNeeded TEXT NOT NULL,
-    expectedBenefit TEXT NOT NULL,
-    difficulty TEXT NOT NULL DEFAULT 'Medium',
-    dependencies TEXT NOT NULL DEFAULT '[]',
-    priority TEXT NOT NULL DEFAULT 'Medium',
-    status TEXT NOT NULL DEFAULT 'Proposed',
-    sourceType TEXT NOT NULL DEFAULT 'system_audit',
-    requiresApproval INTEGER NOT NULL DEFAULT 1,
-    createdAt TEXT NOT NULL,
-    updatedAt TEXT NOT NULL
-  );
-
-  CREATE INDEX IF NOT EXISTS idx_improvement_priority ON improvement_backlog(priority, updatedAt DESC);
 `);
 
-// Safe schema migration for personality_knowledge 3-layer columns
 try {
-  const cols = db.prepare('PRAGMA table_info(personality_knowledge)').all() as { name: string }[];
-  const colNames = new Set(cols.map((c) => c.name));
-  if (!colNames.has('layer')) {
-    db.exec("ALTER TABLE personality_knowledge ADD COLUMN layer TEXT NOT NULL DEFAULT 'knowledge_update'");
-  }
-  if (!colNames.has('isHistorical')) {
-    db.exec('ALTER TABLE personality_knowledge ADD COLUMN isHistorical INTEGER NOT NULL DEFAULT 0');
-  }
-  if (!colNames.has('sourceDate')) {
-    db.exec("ALTER TABLE personality_knowledge ADD COLUMN sourceDate TEXT NOT NULL DEFAULT ''");
-  }
-  if (!colNames.has('confidence')) {
-    db.exec('ALTER TABLE personality_knowledge ADD COLUMN confidence REAL NOT NULL DEFAULT 0.9');
-  }
-} catch (migErr) {
-  console.warn('[serverDb] Migration notice for personality_knowledge:', migErr);
+  db.exec(`ALTER TABLE custom_videos ADD COLUMN mediaType TEXT NOT NULL DEFAULT 'video'`);
+} catch {
+  // Column already exists
 }
 
-function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
-  if (!raw) return fallback;
+function safeJsonParse<T>(raw: any, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw !== 'string') return raw as T;
   try {
     return JSON.parse(raw) as T;
   } catch {
@@ -218,646 +200,1035 @@ function parseJsonSafe<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-export function listMemories(filters?: { tier?: string; projectId?: string; personalityId?: string }) {
-  let sql = 'SELECT * FROM memories WHERE 1=1';
+// ============================================================================
+// Settings & Access Vault Sync
+// ============================================================================
+function readAccessVault(): {
+  version: number;
+  updatedAt: string;
+  settings: Array<{ key: string; value: string; updatedAt: string }>;
+  invites: any[];
+} {
+  try {
+    if (fs.existsSync(ACCESS_VAULT_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(ACCESS_VAULT_PATH, 'utf8'));
+      return {
+        version: Number(parsed?.version || 1),
+        updatedAt: String(parsed?.updatedAt || new Date().toISOString()),
+        settings: Array.isArray(parsed?.settings) ? parsed.settings : [],
+        invites: Array.isArray(parsed?.invites) ? parsed.invites : [],
+      };
+    }
+  } catch (err) {
+    console.warn('[ServerDb] Could not parse access-vault.json:', err);
+  }
+  return { version: 1, updatedAt: new Date().toISOString(), settings: [], invites: [] };
+}
+
+function writeAccessVault(): void {
+  try {
+    const settingsRows = db
+      .prepare(`SELECT key, value, updatedAt FROM settings WHERE key IN ('invite_signing_secret', 'owner_passcode_hash', 'app_visibility')`)
+      .all() as Array<{ key: string; value: string; updatedAt: string }>;
+    const inviteRows = db.prepare(`SELECT * FROM access_invites ORDER BY createdAt DESC`).all();
+    const payload = {
+      version: 1,
+      updatedAt: new Date().toISOString(),
+      settings: settingsRows,
+      invites: inviteRows,
+    };
+    fs.writeFileSync(ACCESS_VAULT_PATH, JSON.stringify(payload, null, 2), 'utf8');
+  } catch (err) {
+    console.warn('[ServerDb] Could not sync access-vault.json:', err);
+  }
+}
+
+export function getSettingDb(key: string): string | null {
+  const row = db.prepare(`SELECT value FROM settings WHERE key = ?`).get(key) as { value: string } | undefined;
+  return row ? row.value : null;
+}
+
+export function setSettingDb(key: string, value: string): void {
+  const now = new Date().toISOString();
+  db.prepare(`INSERT INTO settings (key, value, updatedAt) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updatedAt = excluded.updatedAt`).run(
+    key,
+    value,
+    now
+  );
+  if (key === 'invite_signing_secret' || key === 'owner_passcode_hash' || key === 'app_visibility') {
+    writeAccessVault();
+  }
+}
+
+// Hydrate settings & invites from access-vault.json on startup if DB doesn't have them
+(function hydrateFromAccessVault() {
+  const vault = readAccessVault();
+  for (const s of vault.settings) {
+    if (s?.key && typeof s.value === 'string' && !getSettingDb(s.key)) {
+      db.prepare(`INSERT OR IGNORE INTO settings (key, value, updatedAt) VALUES (?, ?, ?)`).run(
+        s.key,
+        s.value,
+        s.updatedAt || new Date().toISOString()
+      );
+    }
+  }
+  if (!getSettingDb('invite_signing_secret')) {
+    setSettingDb('invite_signing_secret', crypto.randomBytes(32).toString('hex'));
+  }
+  if (!getSettingDb('app_visibility')) {
+    setSettingDb('app_visibility', 'private');
+  }
+  for (const inv of vault.invites) {
+    if (inv?.id && inv?.tokenHash) {
+      db.prepare(
+        `INSERT OR IGNORE INTO access_invites (id, tokenHash, tokenPreview, recipientName, note, status, allowMultiDevice, targetView, boundDeviceFingerprint, boundDeviceLabel, blockedAttempts, createdAt, activatedAt, expiresAt, lastAccessedAt)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ).run(
+        inv.id,
+        inv.tokenHash,
+        inv.tokenPreview || null,
+        inv.recipientName || 'Guest Access',
+        inv.note || '',
+        inv.status || 'pending',
+        inv.allowMultiDevice ? 1 : 0,
+        inv.targetView || '',
+        inv.boundDeviceFingerprint || null,
+        inv.boundDeviceLabel || null,
+        Number(inv.blockedAttempts || 0),
+        inv.createdAt || new Date().toISOString(),
+        inv.activatedAt || null,
+        inv.expiresAt || null,
+        inv.lastAccessedAt || null
+      );
+    }
+  }
+})();
+
+// ============================================================================
+// Access Control (Owner Auth, 1-Device & Multi-Device Invites, Sessions)
+// ============================================================================
+export function hashSecret(raw: string): string {
+  const secret = getSettingDb('invite_signing_secret') || 'nexa-default-secret';
+  return crypto.createHmac('sha256', secret).update(raw).digest('hex');
+}
+
+export function hashPasscode(passcode: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(passcode, salt, 32).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+export function verifyPasscodeHash(passcode: string, stored: string): boolean {
+  if (!stored || !stored.includes(':')) return false;
+  const [salt, expectedHex] = stored.split(':');
+  const derivedHex = crypto.scryptSync(passcode, salt, 32).toString('hex');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(derivedHex, 'hex'), Buffer.from(expectedHex, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+export function getAppVisibilityDb(): 'private' | 'public' {
+  return getSettingDb('app_visibility') === 'public' ? 'public' : 'private';
+}
+
+export function setAppVisibilityDb(mode: 'private' | 'public'): 'private' | 'public' {
+  const normalized = mode === 'public' ? 'public' : 'private';
+  setSettingDb('app_visibility', normalized);
+  return normalized;
+}
+
+export interface InviteRecordDb {
+  id: string;
+  tokenHash: string;
+  tokenPreview: string | null;
+  recipientName: string;
+  note: string;
+  status: string;
+  allowMultiDevice: boolean;
+  targetView: string;
+  boundDeviceFingerprint: string | null;
+  boundDeviceLabel: string | null;
+  blockedAttempts: number;
+  createdAt: string;
+  activatedAt: string | null;
+  expiresAt: string | null;
+  lastAccessedAt: string | null;
+}
+
+function mapInviteRow(row: any): InviteRecordDb {
+  return {
+    id: row.id,
+    tokenHash: row.tokenHash,
+    tokenPreview: row.tokenPreview || null,
+    recipientName: row.recipientName,
+    note: row.note || '',
+    status: row.status,
+    allowMultiDevice: Boolean(row.allowMultiDevice),
+    targetView: row.targetView || '',
+    boundDeviceFingerprint: row.boundDeviceFingerprint || null,
+    boundDeviceLabel: row.boundDeviceLabel || null,
+    blockedAttempts: Number(row.blockedAttempts || 0),
+    createdAt: row.createdAt,
+    activatedAt: row.activatedAt || null,
+    expiresAt: row.expiresAt || null,
+    lastAccessedAt: row.lastAccessedAt || null,
+  };
+}
+
+export function generateInviteToken(): string {
+  return `nxl_${crypto.randomBytes(18).toString('base64url')}`;
+}
+
+export function createInviteDb(params: {
+  recipientName: string;
+  note?: string;
+  allowMultiDevice?: boolean;
+  targetView?: string;
+  expiresAt?: string | null;
+}): { invite: InviteRecordDb; token: string } {
+  const id = `inv_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+  const token = generateInviteToken();
+  const tokenHash = hashSecret(token);
+  const tokenPreview = `${token.slice(0, 10)}...${token.slice(-4)}`;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO access_invites (id, tokenHash, tokenPreview, recipientName, note, status, allowMultiDevice, targetView, blockedAttempts, createdAt, expiresAt)
+     VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?)`
+  ).run(
+    id,
+    tokenHash,
+    tokenPreview,
+    params.recipientName || 'Guest Access',
+    params.note || '',
+    params.allowMultiDevice ? 1 : 0,
+    params.targetView || '',
+    now,
+    params.expiresAt || null
+  );
+  writeAccessVault();
+  const row = db.prepare(`SELECT * FROM access_invites WHERE id = ?`).get(id);
+  return { invite: mapInviteRow(row), token };
+}
+
+export function listInvitesDb(): InviteRecordDb[] {
+  const rows = db.prepare(`SELECT * FROM access_invites ORDER BY createdAt DESC`).all();
+  return rows.map(mapInviteRow);
+}
+
+export function getInviteByIdDb(id: string): InviteRecordDb | null {
+  const row = db.prepare(`SELECT * FROM access_invites WHERE id = ?`).get(id);
+  return row ? mapInviteRow(row) : null;
+}
+
+export function getInviteByTokenDb(rawToken: string): InviteRecordDb | null {
+  const clean = String(rawToken || '').trim();
+  if (!clean) return null;
+  const tokenHash = hashSecret(clean);
+  const row = db.prepare(`SELECT * FROM access_invites WHERE tokenHash = ?`).get(tokenHash);
+  return row ? mapInviteRow(row) : null;
+}
+
+export function updateInviteDb(
+  id: string,
+  updates: Partial<{
+    tokenHash: string;
+    tokenPreview: string;
+    status: string;
+    boundDeviceFingerprint: string | null;
+    boundDeviceLabel: string | null;
+    blockedAttempts: number;
+    activatedAt: string | null;
+    lastAccessedAt: string | null;
+    expiresAt: string | null;
+  }>
+): InviteRecordDb | null {
+  const existing = getInviteByIdDb(id);
+  if (!existing) return null;
+  const fields: string[] = [];
+  const values: any[] = [];
+
+  if (updates.tokenHash !== undefined) {
+    fields.push('tokenHash = ?');
+    values.push(updates.tokenHash);
+  }
+  if (updates.tokenPreview !== undefined) {
+    fields.push('tokenPreview = ?');
+    values.push(updates.tokenPreview);
+  }
+  if (updates.status !== undefined) {
+    fields.push('status = ?');
+    values.push(updates.status);
+  }
+  if (updates.boundDeviceFingerprint !== undefined) {
+    fields.push('boundDeviceFingerprint = ?');
+    values.push(updates.boundDeviceFingerprint);
+  }
+  if (updates.boundDeviceLabel !== undefined) {
+    fields.push('boundDeviceLabel = ?');
+    values.push(updates.boundDeviceLabel);
+  }
+  if (updates.blockedAttempts !== undefined) {
+    fields.push('blockedAttempts = ?');
+    values.push(updates.blockedAttempts);
+  }
+  if (updates.activatedAt !== undefined) {
+    fields.push('activatedAt = ?');
+    values.push(updates.activatedAt);
+  }
+  if (updates.lastAccessedAt !== undefined) {
+    fields.push('lastAccessedAt = ?');
+    values.push(updates.lastAccessedAt);
+  }
+  if (updates.expiresAt !== undefined) {
+    fields.push('expiresAt = ?');
+    values.push(updates.expiresAt);
+  }
+
+  if (fields.length > 0) {
+    values.push(id);
+    db.prepare(`UPDATE access_invites SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+    writeAccessVault();
+  }
+  return getInviteByIdDb(id);
+}
+
+export function incrementInviteBlockedAttemptsDb(id: string): void {
+  db.prepare(`UPDATE access_invites SET blockedAttempts = blockedAttempts + 1 WHERE id = ?`).run(id);
+  writeAccessVault();
+}
+
+export function deleteInviteDb(id: string): void {
+  db.prepare(`DELETE FROM access_sessions WHERE inviteId = ?`).run(id);
+  db.prepare(`DELETE FROM access_invites WHERE id = ?`).run(id);
+  writeAccessVault();
+}
+
+export function createAccessSessionDb(params: {
+  role: 'owner' | 'guest';
+  inviteId?: string | null;
+  deviceFingerprint?: string | null;
+  expiresAt?: string | null;
+}): string {
+  const token = `nxs_${crypto.randomBytes(24).toString('base64url')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO access_sessions (token, role, inviteId, deviceFingerprint, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?)`
+  ).run(token, params.role, params.inviteId || null, params.deviceFingerprint || null, now, params.expiresAt || null);
+  return token;
+}
+
+export function getAccessSessionDb(token: string): {
+  token: string;
+  role: 'owner' | 'guest';
+  inviteId: string | null;
+  deviceFingerprint: string | null;
+  createdAt: string;
+  expiresAt: string | null;
+} | null {
+  if (!token) return null;
+  const row = db.prepare(`SELECT * FROM access_sessions WHERE token = ?`).get(token) as any;
+  return row || null;
+}
+
+export function deleteAccessSessionDb(token: string): void {
+  if (!token) return;
+  db.prepare(`DELETE FROM access_sessions WHERE token = ?`).run(token);
+}
+
+// ============================================================================
+// Semantic Vector Long-Term Memory
+// ============================================================================
+export function computeLocalSemanticVector(text: string): number[] {
+  const dims = 128;
+  const vec = new Array<number>(dims).fill(0);
+  const clean = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\u0900-\u097F\s]/g, ' ')
+    .trim();
+  if (!clean) return vec;
+
+  const words = clean.split(/\s+/).filter(Boolean);
+  const addFeature = (feat: string, weight: number) => {
+    let h = 2166136261;
+    for (let i = 0; i < feat.length; i++) {
+      h ^= feat.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    const idx = Math.abs(h) % dims;
+    const sign = (h & 1) === 0 ? 1 : -1;
+    vec[idx] += sign * weight;
+  };
+
+  for (const w of words) {
+    addFeature(`w:${w}`, 1.0);
+    if (w.length >= 4) {
+      for (let i = 0; i <= w.length - 3; i++) {
+        addFeature(`tri:${w.slice(i, i + 3)}`, 0.45);
+      }
+    }
+  }
+  for (let i = 0; i < words.length - 1; i++) {
+    addFeature(`bi:${words[i]}_${words[i + 1]}`, 0.8);
+  }
+
+  let norm = 0;
+  for (let i = 0; i < dims; i++) norm += vec[i] * vec[i];
+  norm = Math.sqrt(norm) || 1;
+  return vec.map((v) => Number((v / norm).toFixed(6)));
+}
+
+export function cosineSimilarity(a: number[], b: number[]): number {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) {
+    return 0;
+  }
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    magA += a[i] * a[i];
+    magB += b[i] * b[i];
+  }
+  const denom = Math.sqrt(magA) * Math.sqrt(magB);
+  return denom > 0 ? dot / denom : 0;
+}
+
+function mapMemoryRow(row: any) {
+  return {
+    id: row.id,
+    userId: row.userId,
+    title: row.title,
+    content: row.content,
+    category: row.category,
+    tags: safeJsonParse<string[]>(row.tags, []),
+    source: row.source,
+    status: row.status,
+    verificationStatus: row.verificationStatus,
+    confidence: Number(row.confidence || 0.9),
+    tier: row.tier || 'long_term',
+    resolutionStatus: row.resolutionStatus || 'active',
+    projectName: row.projectName || undefined,
+    personalityId: row.personalityId || 'shared',
+    embedding: safeJsonParse<number[] | undefined>(row.embedding, undefined),
+    embeddingModel: row.embeddingModel || undefined,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    lastRecalledAt: row.lastRecalledAt || null,
+    recallCount: Number(row.recallCount || 0),
+  };
+}
+
+export function listMemories(filter?: {
+  tier?: string;
+  category?: string;
+  personalityId?: string;
+  status?: string;
+}) {
+  const clauses: string[] = [];
   const params: any[] = [];
-  if (filters?.tier) {
-    sql += ' AND tier = ?';
-    params.push(filters.tier);
+  if (filter?.tier) {
+    clauses.push('tier = ?');
+    params.push(filter.tier);
   }
-  if (filters?.projectId) {
-    sql += ' AND projectId = ?';
-    params.push(filters.projectId);
+  if (filter?.category) {
+    clauses.push('category = ?');
+    params.push(filter.category);
   }
-  if (filters?.personalityId) {
-    sql += " AND (personalityId = ? OR personalityId = 'shared')";
-    params.push(filters.personalityId);
+  if (filter?.personalityId) {
+    clauses.push('personalityId = ?');
+    params.push(filter.personalityId);
   }
-  sql += ' ORDER BY updatedAt DESC';
-  const rows = db.prepare(sql).all(...params) as any[];
-  return rows.map((r) => ({
-    ...r,
-    tags: parseJsonSafe<string[]>(r.tags, []),
-    relatedMemoryIds: parseJsonSafe<string[]>(r.relatedMemoryIds, []),
-  }));
-}
-
-export function upsertMemory(mem: any) {
-  const now = new Date().toISOString();
-  const stmt = db.prepare(`
-    INSERT INTO memories (
-      id, userId, title, content, category, tags, source, status,
-      verificationStatus, confidence, createdAt, updatedAt, lastRecalledAt,
-      recallCount, relatedMemoryIds, sourceConversationId,
-      tier, projectId, projectName, personalityId, resolutionStatus
-    ) VALUES (
-      @id, @userId, @title, @content, @category, @tags, @source, @status,
-      @verificationStatus, @confidence, @createdAt, @updatedAt, @lastRecalledAt,
-      @recallCount, @relatedMemoryIds, @sourceConversationId,
-      @tier, @projectId, @projectName, @personalityId, @resolutionStatus
-    )
-    ON CONFLICT(id) DO UPDATE SET
-      title = excluded.title,
-      content = excluded.content,
-      category = excluded.category,
-      tags = excluded.tags,
-      status = excluded.status,
-      verificationStatus = excluded.verificationStatus,
-      confidence = excluded.confidence,
-      updatedAt = excluded.updatedAt,
-      lastRecalledAt = excluded.lastRecalledAt,
-      recallCount = excluded.recallCount,
-      relatedMemoryIds = excluded.relatedMemoryIds,
-      tier = excluded.tier,
-      projectId = excluded.projectId,
-      projectName = excluded.projectName,
-      personalityId = excluded.personalityId,
-      resolutionStatus = excluded.resolutionStatus
-  `);
-
-  stmt.run({
-    id: mem.id || `mem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    userId: mem.userId || 'bhavik-core',
-    title: String(mem.title || 'Untitled').slice(0, 200),
-    content: String(mem.content || ''),
-    category: mem.category || 'Active',
-    tags: JSON.stringify(Array.isArray(mem.tags) ? mem.tags : []),
-    source: mem.source || 'Manual',
-    status: mem.status || 'Active',
-    verificationStatus: mem.verificationStatus || 'UserVerified',
-    confidence: mem.confidence ?? 1.0,
-    createdAt: mem.createdAt || now,
-    updatedAt: mem.updatedAt || now,
-    lastRecalledAt: mem.lastRecalledAt || null,
-    recallCount: Number(mem.recallCount || 0),
-    relatedMemoryIds: JSON.stringify(Array.isArray(mem.relatedMemoryIds) ? mem.relatedMemoryIds : []),
-    sourceConversationId: mem.sourceConversationId || null,
-    tier: mem.tier || 'long_term',
-    projectId: mem.projectId || null,
-    projectName: mem.projectName || null,
-    personalityId: mem.personalityId || 'shared',
-    resolutionStatus: mem.resolutionStatus || 'open',
-  });
-}
-
-export function deleteMemoryById(id: string) {
-  db.prepare('DELETE FROM memories WHERE id = ?').run(id);
-}
-
-export function listSnapshots() {
-  const rows = db.prepare('SELECT * FROM conversation_snapshots ORDER BY savedAt DESC LIMIT 50').all() as any[];
-  return rows.map((r) => ({
-    ...r,
-    turns: parseJsonSafe(r.turns, []),
-  }));
-}
-
-export function saveSnapshot(snap: any) {
-  const id = snap.id || `snap-${Date.now()}`;
-  const savedAt = snap.savedAt || new Date().toISOString();
-  db.prepare(`
-    INSERT INTO conversation_snapshots (id, title, projectId, personalityId, summary, turns, savedAt)
-    VALUES (@id, @title, @projectId, @personalityId, @summary, @turns, @savedAt)
-    ON CONFLICT(id) DO UPDATE SET
-      title = excluded.title,
-      projectId = excluded.projectId,
-      personalityId = excluded.personalityId,
-      summary = excluded.summary,
-      turns = excluded.turns,
-      savedAt = excluded.savedAt
-  `).run({
-    id,
-    title: String(snap.title || 'Session Context').slice(0, 160),
-    projectId: snap.projectId || null,
-    personalityId: snap.personalityId || 'default',
-    summary: String(snap.summary || ''),
-    turns: JSON.stringify(Array.isArray(snap.turns) ? snap.turns.slice(-80) : []),
-    savedAt,
-  });
-  return { id, savedAt };
-}
-
-export function deleteSnapshot(id: string) {
-  db.prepare('DELETE FROM conversation_snapshots WHERE id = ?').run(id);
-}
-
-export function getAllLanguageConfigs() {
-  const rows = db.prepare('SELECT * FROM personality_language_configs').all() as any[];
-  return rows.map((r) => ({
-    personalityId: r.personalityId,
-    languageRegister: r.languageRegister,
-    profanityLevel: Number(r.profanityLevel),
-    allowSlang: Boolean(r.allowSlang),
-    updatedAt: r.updatedAt,
-  }));
-}
-
-export function upsertLanguageConfig(config: {
-  personalityId: string;
-  languageRegister: string;
-  profanityLevel: number;
-  allowSlang: boolean;
-}) {
-  const updatedAt = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO personality_language_configs (personalityId, languageRegister, profanityLevel, allowSlang, updatedAt)
-    VALUES (@personalityId, @languageRegister, @profanityLevel, @allowSlang, @updatedAt)
-    ON CONFLICT(personalityId) DO UPDATE SET
-      languageRegister = excluded.languageRegister,
-      profanityLevel = excluded.profanityLevel,
-      allowSlang = excluded.allowSlang,
-      updatedAt = excluded.updatedAt
-  `).run({
-    personalityId: config.personalityId,
-    languageRegister: config.languageRegister || 'casual',
-    profanityLevel: Math.max(0, Math.min(3, Number(config.profanityLevel ?? 1))),
-    allowSlang: config.allowSlang ? 1 : 0,
-    updatedAt,
-  });
-  return { ...config, updatedAt };
-}
-
-export function listKnowledgeForPersonality(personalityId: string, limit: number = 25, layer?: string) {
-  let sql = `
-    SELECT * FROM personality_knowledge
-    WHERE personalityId = ?
-  `;
-  const params: any[] = [personalityId];
-  if (layer) {
-    sql += ' AND layer = ?';
-    params.push(layer);
+  if (filter?.status) {
+    clauses.push('status = ?');
+    params.push(filter.status);
   }
-  sql += ' ORDER BY retrievedAt DESC LIMIT ?';
-  params.push(limit);
-  const rows = db.prepare(sql).all(...params) as any[];
-  return rows.map((r) => ({
-    ...r,
-    isHistorical: Boolean(r.isHistorical),
-    layer: r.layer || 'knowledge_update',
-    sourceDate: r.sourceDate || r.publishedAt || '',
-    confidence: Number(r.confidence ?? 0.9),
-  }));
+  const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const rows = db.prepare(`SELECT * FROM memories ${where} ORDER BY updatedAt DESC LIMIT 250`).all(...params);
+  return rows.map(mapMemoryRow);
 }
 
-export function addOrUpdateKnowledge(entry: {
-  personalityId: string;
-  topic: string;
-  summary: string;
-  sourceUrl?: string;
-  sourceTitle?: string;
-  publishedAt?: string;
+export function getMemoryByIdDb(id: string) {
+  const row = db.prepare(`SELECT * FROM memories WHERE id = ?`).get(id);
+  return row ? mapMemoryRow(row) : null;
+}
+
+export function upsertMemory(mem: {
+  id: string;
+  userId?: string;
+  title: string;
+  content: string;
+  category?: string;
+  tags?: string[];
+  source?: string;
+  status?: string;
   verificationStatus?: string;
-  layer?: 'core' | 'knowledge_update' | 'perspective';
-  isHistorical?: boolean;
-  sourceDate?: string;
   confidence?: number;
-}): 'added' | 'duplicate' | 'updated' {
-  // Core profile is strictly protected from automated updates
-  const safeLayer = entry.layer === 'core' ? 'knowledge_update' : (entry.layer || 'knowledge_update');
-  const normalized = `${entry.personalityId}::${safeLayer}::${entry.topic.toLowerCase().trim()}::${entry.summary.toLowerCase().trim().slice(0, 120)}`;
-  const contentHash = crypto.createHash('sha256').update(normalized).digest('hex');
-  const existing = db.prepare('SELECT id, version, summary FROM personality_knowledge WHERE personalityId = ? AND contentHash = ?').get(entry.personalityId, contentHash) as any;
-
-  if (existing) {
-    return 'duplicate';
-  }
-
-  // Check if same topic+layer exists to increment version
-  const sameTopic = db.prepare('SELECT id, version FROM personality_knowledge WHERE personalityId = ? AND LOWER(topic) = LOWER(?) AND layer = ? ORDER BY version DESC LIMIT 1').get(entry.personalityId, entry.topic, safeLayer) as any;
-  const nextVersion = sameTopic ? Number(sameTopic.version) + 1 : 1;
-  const retrievedAt = new Date().toISOString();
-
-  db.prepare(`
-    INSERT INTO personality_knowledge (
-      id, personalityId, topic, summary, sourceUrl, sourceTitle, publishedAt, retrievedAt, contentHash, version, verificationStatus,
-      layer, isHistorical, sourceDate, confidence
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    `know-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    entry.personalityId,
-    entry.topic,
-    entry.summary,
-    entry.sourceUrl || '',
-    entry.sourceTitle || '',
-    entry.publishedAt || retrievedAt.slice(0, 10),
-    retrievedAt,
-    contentHash,
-    nextVersion,
-    entry.verificationStatus || 'CONFIRMED',
-    safeLayer,
-    entry.isHistorical ? 1 : 0,
-    entry.sourceDate || entry.publishedAt || retrievedAt.slice(0, 10),
-    Number(entry.confidence ?? 0.9)
-  );
-
-  return sameTopic ? 'updated' : 'added';
-}
-
-export function logKnowledgeUpdate(log: {
-  personalityId: string;
-  status: 'success' | 'skipped' | 'error';
-  itemsAdded: number;
-  itemsUpdated: number;
-  message: string;
+  tier?: string;
+  resolutionStatus?: string;
+  projectName?: string;
+  personalityId?: string;
+  embedding?: number[];
+  embeddingModel?: string;
 }) {
-  db.prepare(`
-    INSERT INTO knowledge_update_logs (id, personalityId, status, itemsAdded, itemsUpdated, message, timestamp)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    `klog-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-    log.personalityId,
-    log.status,
-    log.itemsAdded,
-    log.itemsUpdated,
-    log.message,
-    new Date().toISOString()
-  );
-}
-
-export function listKnowledgeLogs(limit: number = 30) {
-  return db.prepare('SELECT * FROM knowledge_update_logs ORDER BY timestamp DESC LIMIT ?').all(limit);
-}
-
-export function addAuditLog(entry: {
-  actionType: string;
-  target: string;
-  status: 'confirmed' | 'executed' | 'rejected' | 'failed';
-  confirmedByUser: boolean;
-  details: string;
-}) {
-  const id = `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const timestamp = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO audit_logs (id, actionType, target, status, confirmedByUser, details, timestamp)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(id, entry.actionType, entry.target, entry.status, entry.confirmedByUser ? 1 : 0, entry.details, timestamp);
-  return { id, ...entry, timestamp };
-}
-
-export function listAuditLogs(limit: number = 50) {
-  const rows = db.prepare('SELECT * FROM audit_logs ORDER BY timestamp DESC LIMIT ?').all(limit) as any[];
-  return rows.map((r) => ({ ...r, confirmedByUser: Boolean(r.confirmedByUser) }));
-}
-
-export function exportFullBackup() {
-  return {
-    exportedAt: new Date().toISOString(),
-    version: '2.0',
-    memories: listMemories(),
-    snapshots: listSnapshots(),
-    languageConfigs: getAllLanguageConfigs(),
-    knowledgeLogs: listKnowledgeLogs(100),
-    auditLogs: listAuditLogs(100),
-  };
-}
-
-export function importBackup(payload: any) {
-  let importedMemories = 0;
-  let importedSnapshots = 0;
-
-  if (Array.isArray(payload?.memories)) {
-    const tx = db.transaction((items: any[]) => {
-      for (const m of items) {
-        if (m && m.title && m.content) {
-          upsertMemory(m);
-          importedMemories++;
-        }
-      }
-    });
-    tx(payload.memories);
-  }
-
-  if (Array.isArray(payload?.snapshots)) {
-    for (const s of payload.snapshots) {
-      if (s && s.title) {
-        saveSnapshot(s);
-        importedSnapshots++;
-      }
-    }
-  }
-
-  if (Array.isArray(payload?.languageConfigs)) {
-    for (const c of payload.languageConfigs) {
-      if (c && c.personalityId) {
-        upsertLanguageConfig(c);
-      }
-    }
-  }
-
-  return { importedMemories, importedSnapshots };
-}
-
-export function recordApiTelemetry(entry: {
-  endpoint: string;
-  operation: string;
-  model: string;
-  attemptCount?: number;
-  fallbackUsed?: boolean;
-  latencyMs: number;
-  status: 'success' | 'quota_limited' | 'error';
-  httpStatus: number;
-  errorMessage?: string | null;
-  promptTokens?: number | null;
-  completionTokens?: number | null;
-  totalTokens?: number | null;
-  estimatedCostUsd?: number | null;
-  costStatus?: string;
-}) {
-  const id = `tel-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const createdAt = new Date().toISOString();
-  db.prepare(`
-    INSERT INTO api_telemetry (
-      id, endpoint, operation, model, attemptCount, fallbackUsed, latencyMs,
-      status, httpStatus, errorMessage, promptTokens, completionTokens, totalTokens,
-      estimatedCostUsd, costStatus, createdAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    entry.endpoint,
-    entry.operation,
-    entry.model || 'unknown',
-    Math.max(1, Number(entry.attemptCount || 1)),
-    entry.fallbackUsed ? 1 : 0,
-    Math.max(0, Math.round(entry.latencyMs || 0)),
-    entry.status,
-    Number(entry.httpStatus || 200),
-    entry.errorMessage ? String(entry.errorMessage).slice(0, 400) : null,
-    entry.promptTokens != null ? Number(entry.promptTokens) : null,
-    entry.completionTokens != null ? Number(entry.completionTokens) : null,
-    entry.totalTokens != null ? Number(entry.totalTokens) : null,
-    entry.estimatedCostUsd != null ? Number(entry.estimatedCostUsd) : null,
-    entry.costStatus || 'pricing_unavailable',
-    createdAt
-  );
-  return { id, createdAt };
-}
-
-export function listApiTelemetry(limit: number = 50) {
-  const rows = db.prepare(`
-    SELECT * FROM api_telemetry ORDER BY createdAt DESC LIMIT ?
-  `).all(limit) as any[];
-  return rows.map((r) => ({
-    ...r,
-    fallbackUsed: Boolean(r.fallbackUsed),
-  }));
-}
-
-export function getApiTelemetrySummary() {
-  const agg = db.prepare(`
-    SELECT
-      COUNT(*) as totalCalls,
-      SUM(CASE WHEN status = 'success' THEN 1 ELSE 0 END) as successCalls,
-      SUM(CASE WHEN status = 'quota_limited' THEN 1 ELSE 0 END) as quotaLimitedCalls,
-      SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) as errorCalls,
-      SUM(CASE WHEN fallbackUsed = 1 THEN 1 ELSE 0 END) as fallbackCalls,
-      AVG(latencyMs) as avgLatencyMs,
-      SUM(COALESCE(promptTokens, 0)) as totalPromptTokens,
-      SUM(COALESCE(completionTokens, 0)) as totalCompletionTokens,
-      SUM(COALESCE(totalTokens, 0)) as totalTokens,
-      SUM(estimatedCostUsd) as knownCostUsd,
-      COUNT(estimatedCostUsd) as costEntryCount
-    FROM api_telemetry
-  `).get() as any;
-
-  return {
-    totalCalls: Number(agg?.totalCalls || 0),
-    successCalls: Number(agg?.successCalls || 0),
-    quotaLimitedCalls: Number(agg?.quotaLimitedCalls || 0),
-    errorCalls: Number(agg?.errorCalls || 0),
-    fallbackCalls: Number(agg?.fallbackCalls || 0),
-    avgLatencyMs: Math.round(Number(agg?.avgLatencyMs || 0)),
-    totalPromptTokens: Number(agg?.totalPromptTokens || 0),
-    totalCompletionTokens: Number(agg?.totalCompletionTokens || 0),
-    totalTokens: Number(agg?.totalTokens || 0),
-    knownCostUsd: Number(agg?.costEntryCount || 0) > 0 && agg?.knownCostUsd != null ? Number(agg.knownCostUsd) : null,
-  };
-}
-
-export function clearApiTelemetry() {
-  db.prepare('DELETE FROM api_telemetry').run();
-}
-
-// ============================================================
-// LIVE NEWS INTELLIGENCE ENGINE DB HELPERS
-// ============================================================
-
-export function upsertNewsArticle(article: {
-  headline: string;
-  category: string;
-  summary: string;
-  whyItMatters?: string;
-  publishedAt: string;
-  eventTime?: string;
-  sourceLinks?: { title: string; url: string; publisher: string }[];
-  confidenceStatus?: 'CONFIRMED' | 'DEVELOPING' | 'UNVERIFIED';
-  crossCheckCount?: number;
-}): 'added' | 'updated' | 'duplicate' {
-  const cleanHeadline = article.headline.trim();
-  const normalizedKey = `${cleanHeadline.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().slice(0, 110)}`;
-  const contentHash = crypto.createHash('sha256').update(normalizedKey).digest('hex');
   const now = new Date().toISOString();
-  const existing = db.prepare('SELECT * FROM news_articles WHERE contentHash = ?').get(contentHash) as any;
+  const vector = Array.isArray(mem.embedding)
+    ? mem.embedding
+    : computeLocalSemanticVector(`${mem.title}\n${mem.content}`);
+  const model = mem.embeddingModel || 'local-semantic-v1';
 
-  if (existing) {
-    const existingSources = parseJsonSafe<{ title: string; url: string; publisher: string }[]>(existing.sourceLinks, []);
-    const incomingSources = Array.isArray(article.sourceLinks) ? article.sourceLinks : [];
-    const mergedMap = new Map<string, { title: string; url: string; publisher: string }>();
-    for (const s of [...existingSources, ...incomingSources]) {
-      if (s?.url) mergedMap.set(s.url, s);
-    }
-    const mergedSources = Array.from(mergedMap.values());
-    const nextCrossCount = Math.max(Number(existing.crossCheckCount || 1), mergedSources.length, Number(article.crossCheckCount || 1));
-    const nextConfidence =
-      article.confidenceStatus === 'CONFIRMED' || nextCrossCount >= 2
-        ? 'CONFIRMED'
-        : existing.confidenceStatus;
-
-    if (
-      mergedSources.length === existingSources.length &&
-      nextConfidence === existing.confidenceStatus &&
-      article.summary === existing.summary
-    ) {
-      return 'duplicate';
-    }
-
-    db.prepare(`
-      UPDATE news_articles
-      SET summary = ?, whyItMatters = ?, sourceLinks = ?, confidenceStatus = ?, crossCheckCount = ?, updatedAt = ?
-      WHERE id = ?
-    `).run(
-      article.summary || existing.summary,
-      article.whyItMatters || existing.whyItMatters,
-      JSON.stringify(mergedSources),
-      nextConfidence,
-      nextCrossCount,
-      now,
-      existing.id
-    );
-    return 'updated';
-  }
-
-  const id = `news-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const sources = Array.isArray(article.sourceLinks) ? article.sourceLinks : [];
-  db.prepare(`
-    INSERT INTO news_articles (
-      id, headline, category, summary, whyItMatters, publishedAt, eventTime,
-      sourceLinks, confidenceStatus, crossCheckCount, contentHash, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    id,
-    cleanHeadline.slice(0, 240),
-    article.category || 'Major Breaking News',
-    String(article.summary || '').slice(0, 1200),
-    String(article.whyItMatters || '').slice(0, 600),
-    article.publishedAt || now,
-    article.eventTime || article.publishedAt || now,
-    JSON.stringify(sources),
-    article.confidenceStatus || (sources.length >= 2 ? 'CONFIRMED' : 'DEVELOPING'),
-    Math.max(1, Number(article.crossCheckCount || sources.length || 1)),
-    contentHash,
+  db.prepare(
+    `INSERT INTO memories (id, userId, title, content, category, tags, source, status, verificationStatus, confidence, tier, resolutionStatus, projectName, personalityId, embedding, embeddingModel, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       title = excluded.title,
+       content = excluded.content,
+       category = excluded.category,
+       tags = excluded.tags,
+       status = excluded.status,
+       verificationStatus = excluded.verificationStatus,
+       confidence = excluded.confidence,
+       tier = excluded.tier,
+       resolutionStatus = excluded.resolutionStatus,
+       projectName = excluded.projectName,
+       personalityId = excluded.personalityId,
+       embedding = excluded.embedding,
+       embeddingModel = excluded.embeddingModel,
+       updatedAt = excluded.updatedAt`
+  ).run(
+    mem.id,
+    mem.userId || 'bhavik-core',
+    mem.title,
+    mem.content,
+    mem.category || 'Active',
+    JSON.stringify(mem.tags || []),
+    mem.source || 'Automatic',
+    mem.status || 'Active',
+    mem.verificationStatus || 'AIExtracted',
+    Number(mem.confidence ?? 0.9),
+    mem.tier || 'long_term',
+    mem.resolutionStatus || 'active',
+    mem.projectName || null,
+    mem.personalityId || 'shared',
+    JSON.stringify(vector),
+    model,
     now,
     now
   );
-  return 'added';
+
+  const row = db.prepare(`SELECT * FROM memories WHERE id = ?`).get(mem.id);
+  return mapMemoryRow(row);
 }
 
-export function listNewsArticles(filters?: { category?: string; query?: string; limit?: number }) {
-  let sql = 'SELECT * FROM news_articles WHERE 1=1';
-  const params: any[] = [];
-  if (filters?.category && filters.category !== 'All') {
-    sql += ' AND category = ?';
-    params.push(filters.category);
+export function listMemoriesMissingGeminiEmbeddingDb(limit: number = 25) {
+  const rows = db
+    .prepare(`SELECT * FROM memories WHERE embeddingModel IS NULL OR embeddingModel = 'local-semantic-v1' ORDER BY updatedAt DESC LIMIT ?`)
+    .all(limit);
+  return rows.map(mapMemoryRow);
+}
+
+export function updateMemoryEmbeddingDb(id: string, vector: number[], modelUsed: string): void {
+  db.prepare(`UPDATE memories SET embedding = ?, embeddingModel = ?, updatedAt = ? WHERE id = ?`).run(
+    JSON.stringify(vector),
+    modelUsed,
+    new Date().toISOString(),
+    id
+  );
+}
+
+export function searchMemoriesSemantic(queryVector: number[], limit: number = 8, queryText: string = '') {
+  const all = listMemories();
+  const qLower = queryText.toLowerCase();
+  const qTokens = qLower.split(/\s+/).filter((t) => t.length > 2);
+
+  const scored = all.map((m) => {
+    let vecSim = 0;
+    if (Array.isArray(m.embedding) && m.embedding.length === queryVector.length) {
+      vecSim = cosineSimilarity(queryVector, m.embedding);
+    } else if (queryText) {
+      const localQueryVec = computeLocalSemanticVector(queryText);
+      const localMemVec = computeLocalSemanticVector(`${m.title} ${m.content}`);
+      vecSim = cosineSimilarity(localQueryVec, localMemVec);
+    }
+
+    const hay = `${m.title} ${m.content} ${(m.tags || []).join(' ')}`.toLowerCase();
+    let lexHits = 0;
+    for (const tok of qTokens) {
+      if (hay.includes(tok)) lexHits++;
+    }
+    const lexBoost = qTokens.length > 0 ? (lexHits / qTokens.length) * 0.35 : 0;
+    const score = vecSim * 0.75 + lexBoost;
+    return { memory: m, score };
+  });
+
+  return scored
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit)
+    .map((item) => ({ ...item.memory, semanticScore: Number(item.score.toFixed(4)) }));
+}
+
+// ============================================================================
+// Cognitive Briefings & Research Loops
+// ============================================================================
+function mapBriefingRow(row: any) {
+  return {
+    id: row.id,
+    windowType: row.windowType,
+    briefingDate: row.briefingDate,
+    title: row.title,
+    executiveSummary: row.executiveSummary,
+    priorities: safeJsonParse<string[]>(row.priorities, []),
+    projectHighlights: safeJsonParse<string[]>(row.projectHighlights, []),
+    researchHighlights: safeJsonParse<string[]>(row.researchHighlights, []),
+    suggestedActions: safeJsonParse<string[]>(row.suggestedActions, []),
+    modelUsed: row.modelUsed || undefined,
+    dismissed: Boolean(row.dismissed),
+    createdAt: row.createdAt,
+  };
+}
+
+export function createBriefingDb(input: {
+  windowType: 'morning' | 'evening' | 'on_demand';
+  briefingDate: string;
+  title: string;
+  executiveSummary: string;
+  priorities: string[];
+  projectHighlights: string[];
+  researchHighlights: string[];
+  suggestedActions: string[];
+  modelUsed?: string;
+}) {
+  const id = `brief_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO cognitive_briefings (id, windowType, briefingDate, title, executiveSummary, priorities, projectHighlights, researchHighlights, suggestedActions, modelUsed, dismissed, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`
+  ).run(
+    id,
+    input.windowType,
+    input.briefingDate,
+    input.title,
+    input.executiveSummary,
+    JSON.stringify(input.priorities || []),
+    JSON.stringify(input.projectHighlights || []),
+    JSON.stringify(input.researchHighlights || []),
+    JSON.stringify(input.suggestedActions || []),
+    input.modelUsed || null,
+    now
+  );
+  const row = db.prepare(`SELECT * FROM cognitive_briefings WHERE id = ?`).get(id);
+  return mapBriefingRow(row);
+}
+
+export function listBriefingsDb(limit: number = 25) {
+  const rows = db.prepare(`SELECT * FROM cognitive_briefings ORDER BY createdAt DESC LIMIT ?`).all(limit);
+  return rows.map(mapBriefingRow);
+}
+
+export function dismissBriefingDb(id: string): void {
+  db.prepare(`UPDATE cognitive_briefings SET dismissed = 1 WHERE id = ?`).run(id);
+}
+
+function mapFindingRow(row: any, loopTopic?: string) {
+  return {
+    id: row.id,
+    loopId: row.loopId,
+    loopTopic: loopTopic || row.loopTopic,
+    headline: row.headline,
+    synthesis: row.synthesis,
+    architectureTakeaways: safeJsonParse<string[]>(row.architectureTakeaways, []),
+    sources: safeJsonParse<Array<{ title: string; url: string }>>(row.sources, []),
+    savedMemoryId: row.savedMemoryId || null,
+    createdAt: row.createdAt,
+  };
+}
+
+function mapResearchLoopRow(row: any) {
+  const findingRows = db
+    .prepare(`SELECT * FROM research_findings WHERE loopId = ? ORDER BY createdAt DESC LIMIT 10`)
+    .all(row.id) as any[];
+  return {
+    id: row.id,
+    topic: row.topic,
+    objective: row.objective || '',
+    intervalMinutes: Number(row.intervalMinutes || 180),
+    autoArchiveToMemory: Boolean(row.autoArchiveToMemory),
+    status: row.status,
+    runCount: Number(row.runCount || 0),
+    lastRunAt: row.lastRunAt || null,
+    nextRunAt: row.nextRunAt || null,
+    lastError: row.lastError || null,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    findings: findingRows.map((f) => mapFindingRow(f, row.topic)),
+  };
+}
+
+export function createResearchLoopDb(input: {
+  topic: string;
+  objective?: string;
+  intervalMinutes?: number;
+  autoArchiveToMemory?: boolean;
+}) {
+  const id = `loop_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  const interval = Math.max(15, Number(input.intervalMinutes || 180));
+  const nextRunAt = new Date(Date.now() + interval * 60000).toISOString();
+
+  db.prepare(
+    `INSERT INTO research_loops (id, topic, objective, intervalMinutes, autoArchiveToMemory, status, runCount, nextRunAt, createdAt, updatedAt)
+     VALUES (?, ?, ?, ?, ?, 'active', 0, ?, ?, ?)`
+  ).run(
+    id,
+    input.topic,
+    input.objective || '',
+    interval,
+    input.autoArchiveToMemory === false ? 0 : 1,
+    nextRunAt,
+    now,
+    now
+  );
+  return getResearchLoopByIdDb(id)!;
+}
+
+export function listResearchLoopsDb() {
+  const rows = db.prepare(`SELECT * FROM research_loops ORDER BY updatedAt DESC`).all();
+  return rows.map(mapResearchLoopRow);
+}
+
+export function getResearchLoopByIdDb(id: string) {
+  const row = db.prepare(`SELECT * FROM research_loops WHERE id = ?`).get(id);
+  return row ? mapResearchLoopRow(row) : null;
+}
+
+export function updateResearchLoopDb(
+  id: string,
+  updates: Partial<{
+    topic: string;
+    objective: string;
+    intervalMinutes: number;
+    autoArchiveToMemory: boolean;
+    status: string;
+    lastRunAt: string | null;
+    nextRunAt: string | null;
+    lastError: string | null;
+  }>
+) {
+  const fields: string[] = [];
+  const values: any[] = [];
+  if (updates.topic !== undefined) {
+    fields.push('topic = ?');
+    values.push(updates.topic);
   }
-  if (filters?.query && filters.query.trim()) {
-    sql += ' AND (LOWER(headline) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(category) LIKE ?)';
-    const q = `%${filters.query.trim().toLowerCase()}%`;
-    params.push(q, q, q);
+  if (updates.objective !== undefined) {
+    fields.push('objective = ?');
+    values.push(updates.objective);
   }
-  sql += ' ORDER BY publishedAt DESC, updatedAt DESC LIMIT ?';
-  params.push(Math.min(100, Math.max(1, Number(filters?.limit || 40))));
-  const rows = db.prepare(sql).all(...params) as any[];
+  if (updates.intervalMinutes !== undefined) {
+    fields.push('intervalMinutes = ?');
+    values.push(updates.intervalMinutes);
+  }
+  if (updates.autoArchiveToMemory !== undefined) {
+    fields.push('autoArchiveToMemory = ?');
+    values.push(updates.autoArchiveToMemory ? 1 : 0);
+  }
+  if (updates.status !== undefined) {
+    fields.push('status = ?');
+    values.push(updates.status);
+  }
+  if (updates.lastRunAt !== undefined) {
+    fields.push('lastRunAt = ?');
+    values.push(updates.lastRunAt);
+  }
+  if (updates.nextRunAt !== undefined) {
+    fields.push('nextRunAt = ?');
+    values.push(updates.nextRunAt);
+  }
+  if (updates.lastError !== undefined) {
+    fields.push('lastError = ?');
+    values.push(updates.lastError);
+  }
+
+  fields.push('updatedAt = ?');
+  values.push(new Date().toISOString());
+  values.push(id);
+
+  db.prepare(`UPDATE research_loops SET ${fields.join(', ')} WHERE id = ?`).run(...values);
+  return getResearchLoopByIdDb(id);
+}
+
+export function deleteResearchLoopDb(id: string): void {
+  db.prepare(`DELETE FROM research_findings WHERE loopId = ?`).run(id);
+  db.prepare(`DELETE FROM research_loops WHERE id = ?`).run(id);
+}
+
+export function listDueResearchLoopsDb() {
+  const now = new Date().toISOString();
+  const rows = db
+    .prepare(`SELECT * FROM research_loops WHERE status = 'active' AND (nextRunAt IS NULL OR nextRunAt <= ?) ORDER BY nextRunAt ASC LIMIT 5`)
+    .all(now);
+  return rows.map(mapResearchLoopRow);
+}
+
+export function recordResearchLoopFindingDb(input: {
+  loopId: string;
+  headline: string;
+  synthesis: string;
+  architectureTakeaways: string[];
+  sources: { title: string; url: string }[];
+  savedMemoryId: string | null;
+  intervalMinutes: number;
+}) {
+  const id = `find_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  const nextRunAt = new Date(Date.now() + Math.max(15, input.intervalMinutes) * 60000).toISOString();
+
+  db.prepare(
+    `INSERT INTO research_findings (id, loopId, headline, synthesis, architectureTakeaways, sources, savedMemoryId, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.loopId,
+    input.headline,
+    input.synthesis,
+    JSON.stringify(input.architectureTakeaways || []),
+    JSON.stringify(input.sources || []),
+    input.savedMemoryId,
+    now
+  );
+
+  db.prepare(
+    `UPDATE research_loops SET status = 'active', runCount = runCount + 1, lastRunAt = ?, nextRunAt = ?, lastError = NULL, updatedAt = ? WHERE id = ?`
+  ).run(now, nextRunAt, now, input.loopId);
+
+  const row = db.prepare(`SELECT * FROM research_findings WHERE id = ?`).get(id);
+  return mapFindingRow(row);
+}
+
+export function listRecentResearchFindingsDb(limit: number = 10) {
+  const rows = db
+    .prepare(
+      `SELECT rf.*, rl.topic AS loopTopic
+       FROM research_findings rf
+       LEFT JOIN research_loops rl ON rf.loopId = rl.id
+       ORDER BY rf.createdAt DESC LIMIT ?`
+    )
+    .all(limit) as any[];
+  return rows.map((r) => mapFindingRow(r, r.loopTopic));
+}
+
+// ============================================================================
+// News Articles, Personality Knowledge, Custom Videos, Audit Logs, Snapshots
+// ============================================================================
+export function listNewsDb(category?: string, query?: string) {
+  let rows = db.prepare(`SELECT * FROM news_articles ORDER BY publishedAt DESC LIMIT 100`).all() as any[];
+  if (category && category !== 'All') {
+    rows = rows.filter((r) => String(r.category).toLowerCase() === category.toLowerCase());
+  }
+  if (query && query.trim()) {
+    const q = query.trim().toLowerCase();
+    rows = rows.filter(
+      (r) =>
+        String(r.headline).toLowerCase().includes(q) ||
+        String(r.summary).toLowerCase().includes(q) ||
+        String(r.category).toLowerCase().includes(q)
+    );
+  }
   return rows.map((r) => ({
     id: r.id,
     headline: r.headline,
-    category: r.category,
     summary: r.summary,
-    whyItMatters: r.whyItMatters,
-    publishedAt: r.publishedAt,
-    eventTime: r.eventTime,
-    sourceLinks: parseJsonSafe<{ title: string; url: string; publisher: string }[]>(r.sourceLinks, []),
+    whyItMatters: r.whyItMatters || '',
+    category: r.category,
     confidenceStatus: r.confidenceStatus,
     crossCheckCount: Number(r.crossCheckCount || 1),
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
+    publishedAt: r.publishedAt,
+    eventTime: r.eventTime || r.publishedAt,
+    sourceLinks: safeJsonParse<any[]>(r.sourceLinks, []),
   }));
 }
 
-// ============================================================
-// CAPABILITY GAPS & SELF-IMPROVEMENT BACKLOG DB HELPERS
-// ============================================================
-
-export function recordCapabilityGap(gap: {
-  commandText: string;
-  intent?: string;
-  reason: string;
-  category?: string;
-}) {
-  const cleanCmd = gap.commandText.trim().slice(0, 280);
+export function upsertNewsArticlesDb(articles: any[]): { added: number; updated: number } {
+  let added = 0;
+  let updated = 0;
   const now = new Date().toISOString();
-  const existing = db
-    .prepare("SELECT * FROM capability_gaps WHERE LOWER(commandText) = LOWER(?) AND status = 'logged' LIMIT 1")
-    .get(cleanCmd) as any;
-
-  if (existing) {
-    db.prepare('UPDATE capability_gaps SET occurrenceCount = occurrenceCount + 1, lastOccurredAt = ?, reason = ? WHERE id = ?')
-      .run(now, gap.reason.slice(0, 300), existing.id);
-    return { ...existing, occurrenceCount: Number(existing.occurrenceCount) + 1, lastOccurredAt: now };
+  for (const a of articles) {
+    const existing = db.prepare(`SELECT id FROM news_articles WHERE id = ?`).get(a.id);
+    db.prepare(
+      `INSERT INTO news_articles (id, headline, summary, whyItMatters, category, confidenceStatus, crossCheckCount, publishedAt, eventTime, sourceLinks, createdAt)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         headline = excluded.headline,
+         summary = excluded.summary,
+         whyItMatters = excluded.whyItMatters,
+         confidenceStatus = excluded.confidenceStatus,
+         crossCheckCount = excluded.crossCheckCount,
+         publishedAt = excluded.publishedAt,
+         eventTime = excluded.eventTime,
+         sourceLinks = excluded.sourceLinks`
+    ).run(
+      a.id,
+      a.headline,
+      a.summary,
+      a.whyItMatters || '',
+      a.category || 'World',
+      a.confidenceStatus || 'CONFIRMED',
+      Number(a.crossCheckCount || 1),
+      a.publishedAt || now,
+      a.eventTime || a.publishedAt || now,
+      JSON.stringify(a.sourceLinks || []),
+      now
+    );
+    if (existing) updated++;
+    else added++;
   }
+  return { added, updated };
+}
 
-  const id = `gap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  db.prepare(`
-    INSERT INTO capability_gaps (id, commandText, intent, reason, category, status, occurrenceCount, lastOccurredAt, createdAt)
-    VALUES (?, ?, ?, ?, ?, 'logged', 1, ?, ?)
-  `).run(
-    id,
-    cleanCmd,
-    (gap.intent || '').slice(0, 160),
-    gap.reason.slice(0, 300),
-    gap.category || 'general',
+export function listPersonalityKnowledgeDb(personalityId: string, limit: number = 12) {
+  const rows = db
+    .prepare(`SELECT * FROM personality_knowledge WHERE lower(personalityId) = lower(?) ORDER BY retrievedAt DESC LIMIT ?`)
+    .all(personalityId, limit) as any[];
+  return rows;
+}
+
+export function upsertPersonalityKnowledgeDb(entry: {
+  id: string;
+  personalityId: string;
+  layer?: string;
+  topic: string;
+  summary: string;
+  verificationStatus?: string;
+  sourceDate?: string;
+  publishedAt?: string;
+  sourceUrl?: string;
+  sourceTitle?: string;
+}) {
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO personality_knowledge (id, personalityId, layer, topic, summary, verificationStatus, sourceDate, publishedAt, retrievedAt, sourceUrl, sourceTitle)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET summary = excluded.summary, retrievedAt = excluded.retrievedAt`
+  ).run(
+    entry.id,
+    entry.personalityId.toLowerCase(),
+    entry.layer || 'knowledge_update',
+    entry.topic,
+    entry.summary,
+    entry.verificationStatus || 'CONFIRMED',
+    entry.sourceDate || now.slice(0, 10),
+    entry.publishedAt || now,
     now,
+    entry.sourceUrl || '',
+    entry.sourceTitle || ''
+  );
+}
+
+export function recordKnowledgeLogDb(log: {
+  personalityId: string;
+  status: string;
+  message: string;
+  itemsAdded?: number;
+  itemsUpdated?: number;
+}) {
+  const id = `klog_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO knowledge_logs (id, personalityId, status, message, itemsAdded, itemsUpdated, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, log.personalityId, log.status, log.message, Number(log.itemsAdded || 0), Number(log.itemsUpdated || 0), now);
+}
+
+export function listKnowledgeLogsDb(limit: number = 25) {
+  return db.prepare(`SELECT * FROM knowledge_logs ORDER BY createdAt DESC LIMIT ?`).all(limit);
+}
+
+export function listCustomVideosDb() {
+  const rows = db.prepare(`SELECT * FROM custom_videos ORDER BY updatedAt DESC`).all() as Array<any>;
+  return rows.map((r) => ({
+    characterId: String(r.characterId),
+    slot: String(r.slot),
+    fileName: String(r.fileName),
+    mimeType: String(r.mimeType),
+    mediaType: (r.mediaType === 'image' || String(r.mimeType || '').startsWith('image/') ? 'image' : 'video') as 'image' | 'video',
+    urlPath: String(r.urlPath),
+    updatedAt: String(r.updatedAt),
+  }));
+}
+
+export function upsertCustomVideoDb(entry: {
+  characterId: string;
+  slot: string;
+  fileName: string;
+  mimeType: string;
+  mediaType?: 'image' | 'video';
+  urlPath: string;
+}) {
+  const now = new Date().toISOString();
+  const resolvedMediaType = entry.mediaType || (entry.mimeType.startsWith('image/') ? 'image' : 'video');
+  db.prepare(
+    `INSERT INTO custom_videos (characterId, slot, fileName, mimeType, mediaType, urlPath, updatedAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(characterId, slot) DO UPDATE SET
+       fileName = excluded.fileName,
+       mimeType = excluded.mimeType,
+       mediaType = excluded.mediaType,
+       urlPath = excluded.urlPath,
+       updatedAt = excluded.updatedAt`
+  ).run(entry.characterId, entry.slot, entry.fileName, entry.mimeType, resolvedMediaType, entry.urlPath, now);
+}
+
+export function deleteCustomVideoDb(characterId: string, slot: string) {
+  db.prepare(`DELETE FROM custom_videos WHERE characterId = ? AND slot = ?`).run(characterId, slot);
+}
+
+export function recordAuditLogDb(entry: {
+  actionType: string;
+  target?: string;
+  description?: string;
+  status?: string;
+  metadata?: any;
+}) {
+  const id = `aud_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO audit_logs (id, actionType, target, description, status, metadata, createdAt)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    entry.actionType,
+    entry.target || '',
+    entry.description || '',
+    entry.status || 'completed',
+    JSON.stringify(entry.metadata || {}),
     now
   );
-  return { id, commandText: cleanCmd, intent: gap.intent || '', reason: gap.reason, category: gap.category || 'general', status: 'logged', occurrenceCount: 1, lastOccurredAt: now, createdAt: now };
+  return { id, ...entry, createdAt: now };
 }
 
-export function listCapabilityGaps(limit: number = 40) {
-  return db.prepare('SELECT * FROM capability_gaps ORDER BY occurrenceCount DESC, lastOccurredAt DESC LIMIT ?').all(limit);
-}
-
-export function listImprovementBacklog() {
-  const rows = db.prepare('SELECT * FROM improvement_backlog ORDER BY updatedAt DESC').all() as any[];
+export function listAuditLogsDb(limit: number = 50) {
+  const rows = db.prepare(`SELECT * FROM audit_logs ORDER BY createdAt DESC LIMIT ?`).all(limit) as any[];
   return rows.map((r) => ({
     ...r,
-    dependencies: parseJsonSafe<string[]>(r.dependencies, []),
-    requiresApproval: Boolean(r.requiresApproval),
+    metadata: safeJsonParse(r.metadata, {}),
   }));
 }
 
-export function upsertImprovementItem(item: {
-  id?: string;
-  proposedFeature: string;
-  whyNeeded: string;
-  expectedBenefit: string;
-  difficulty: 'Low' | 'Medium' | 'High';
-  dependencies?: string[];
-  priority: 'Critical' | 'High' | 'Medium' | 'Low';
-  status?: 'Proposed' | 'Approved' | 'In Progress' | 'Completed' | 'Rejected';
-  sourceType?: 'telemetry' | 'gap' | 'user_request' | 'system_audit';
-  requiresApproval?: boolean;
-}) {
+export function saveSnapshotDb(label: string, payload: any) {
+  const id = `snap_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
   const now = new Date().toISOString();
-  const cleanTitle = item.proposedFeature.trim();
-  const existingByTitle = !item.id
-    ? (db.prepare('SELECT id FROM improvement_backlog WHERE LOWER(proposedFeature) = LOWER(?) LIMIT 1').get(cleanTitle) as any)
-    : null;
-  const targetId = item.id || existingByTitle?.id || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-
-  db.prepare(`
-    INSERT INTO improvement_backlog (
-      id, proposedFeature, whyNeeded, expectedBenefit, difficulty, dependencies,
-      priority, status, sourceType, requiresApproval, createdAt, updatedAt
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      whyNeeded = excluded.whyNeeded,
-      expectedBenefit = excluded.expectedBenefit,
-      difficulty = excluded.difficulty,
-      dependencies = excluded.dependencies,
-      priority = excluded.priority,
-      status = excluded.status,
-      updatedAt = excluded.updatedAt
-  `).run(
-    targetId,
-    cleanTitle.slice(0, 200),
-    String(item.whyNeeded || '').slice(0, 600),
-    String(item.expectedBenefit || '').slice(0, 500),
-    item.difficulty || 'Medium',
-    JSON.stringify(Array.isArray(item.dependencies) ? item.dependencies : []),
-    item.priority || 'Medium',
-    item.status || 'Proposed',
-    item.sourceType || 'system_audit',
-    item.requiresApproval === false ? 0 : 1,
-    now,
+  db.prepare(`INSERT INTO snapshots (id, label, payload, createdAt) VALUES (?, ?, ?, ?)`).run(
+    id,
+    label,
+    JSON.stringify(payload || {}),
     now
   );
-
-  return { id: targetId, updatedAt: now };
+  return { id, label, createdAt: now };
 }
 
-export function updateImprovementStatus(id: string, status: 'Proposed' | 'Approved' | 'In Progress' | 'Completed' | 'Rejected') {
-  const now = new Date().toISOString();
-  const res = db.prepare('UPDATE improvement_backlog SET status = ?, updatedAt = ? WHERE id = ?').run(status, now, id);
-  return res.changes > 0;
+export function listSnapshotsDb(limit: number = 25) {
+  const rows = db.prepare(`SELECT id, label, createdAt FROM snapshots ORDER BY createdAt DESC LIMIT ?`).all(limit);
+  return rows;
 }
-
-export default db;
-

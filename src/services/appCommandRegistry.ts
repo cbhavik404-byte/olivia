@@ -227,7 +227,7 @@ export const NEXA_APP_COMMAND_REGISTRY: AppActionDefinition[] = [
     id: "app.open_local_bridge",
     module: "System Bridge",
     label: "Local System & Browser Bridge",
-    description: "Manage native Python daemon, Chrome extension pairing, and Voice OS controls.",
+    description: "Manage native PC desktop agent, Chrome extension pairing, and Voice OS controls.",
     routeOrPanel: "local_bridge",
     aliases: ["open local bridge", "system bridge", "open terminal", "bridge setup"],
     requiredPermissions: [],

@@ -1,588 +1,553 @@
-import React, { useEffect, useRef, useState, useCallback } from "react";
-import { AppState as VisualizerState, NexaMood, VocalEmotionData } from "../types";
-import { motion, AnimatePresence } from "motion/react";
+import React, { useEffect, useRef, useState } from "react";
 import {
-  Sparkles,
-  Music,
-  Mic,
-  Heart,
-  Radio,
   Eye,
-  Zap,
   Film,
-  Upload,
+  Flame,
+  Droplets,
+  Heart,
+  Brain,
+  Mic,
+  Sparkles,
 } from "lucide-react";
-import { voiceEmotionService } from "../services/voiceEmotionService";
+import { AppState, AvatarVocalEmotion, NexaMood } from "../types";
 import {
   AvatarCharacterId,
+  CustomVideoEntry,
+  DEFAULT_VIDEO_URLS,
   VideoSlot,
-  ALL_VIDEO_SLOTS,
-  getActiveAvatarCharacter,
-  getCharacterConfig,
-  getCharacterCustomVideos,
+  fetchCustomVideos,
+  getActiveCharacter,
+  isImageMedia,
+  setActiveCharacter,
 } from "../services/customVideoService";
+import { voiceEmotionService } from "../services/voiceEmotionService";
 
-export interface VisualizerProps {
-  state: VisualizerState;
-  mood?: NexaMood;
+interface VisualizerProps {
+  state: AppState;
+  mood: NexaMood;
   isKissing?: boolean;
   isShy?: boolean;
   showMemeVideo?: boolean;
   isDancing?: boolean;
   isSinging?: boolean;
+  isSpeaking?: boolean;
   songTitle?: string;
   audioEnergy?: number;
   spokenText?: string;
-  kissTriggerCount?: number;
   onStopAnimation?: () => void;
   onDismissMeme?: () => void;
   onKissEnd?: () => void;
   onDismissShy?: () => void;
-  onOpenVideoMatrix?: () => void;
+  onOpenVideoManager?: () => void;
 }
 
-export type AvatarVideoMode = "looking" | "thinking" | "talking" | "kiss";
+const CHARACTER_PILLS: Array<{
+  id: AvatarCharacterId;
+  label: string;
+  emoji: string;
+  activeClass: string;
+}> = [
+  {
+    id: "purple",
+    label: "Purple",
+    emoji: "💜",
+    activeClass:
+      "bg-gradient-to-r from-violet-500 to-purple-500 text-white shadow-[0_0_16px_rgba(168,85,247,0.65)]",
+  },
+  {
+    id: "pink",
+    label: "Pink",
+    emoji: "💖",
+    activeClass:
+      "bg-gradient-to-r from-pink-500 to-rose-500 text-white shadow-[0_0_16px_rgba(236,72,153,0.7)]",
+  },
+  {
+    id: "realistic",
+    label: "Realistic",
+    emoji: "✨",
+    activeClass:
+      "bg-gradient-to-r from-amber-500 to-orange-500 text-black shadow-[0_0_16px_rgba(245,158,11,0.65)]",
+  },
+];
+
+const SLOT_META: Record<VideoSlot, { label: string; dotClass: string }> = {
+  looking: { label: "Continuous Looking", dotClass: "bg-emerald-400" },
+  thinking: { label: "Thinking", dotClass: "bg-cyan-400" },
+  talking: { label: "Talking", dotClass: "bg-amber-400" },
+  kiss: { label: "Flying Kiss", dotClass: "bg-pink-400" },
+  crying: { label: "Crying", dotClass: "bg-sky-400" },
+  angry: { label: "Angry", dotClass: "bg-rose-500" },
+};
+
+const videoBlobUrlCache = new Map<string, string>();
+const videoPrefetchInFlight = new Map<string, Promise<string>>();
+
+function preloadMediaIntoMemory(rawUrl: string): Promise<string> {
+  if (!rawUrl || rawUrl.startsWith("data:") || rawUrl.startsWith("blob:")) {
+    return Promise.resolve(rawUrl);
+  }
+  const existing = videoBlobUrlCache.get(rawUrl);
+  if (existing) return Promise.resolve(existing);
+
+  const pending = videoPrefetchInFlight.get(rawUrl);
+  if (pending) return pending;
+
+  const p = fetch(rawUrl)
+    .then(async (res) => {
+      if (!res.ok) return rawUrl;
+      const blob = await res.blob();
+      if (blob.size > 0 && blob.size <= 35 * 1024 * 1024) {
+        const objUrl = URL.createObjectURL(blob);
+        videoBlobUrlCache.set(rawUrl, objUrl);
+        return objUrl;
+      }
+      return rawUrl;
+    })
+    .catch(() => rawUrl)
+    .finally(() => {
+      videoPrefetchInFlight.delete(rawUrl);
+    });
+
+  videoPrefetchInFlight.set(rawUrl, p);
+  return p;
+}
+
+interface MediaLayerState {
+  src: string;
+  rawSrc: string;
+  isPhoto: boolean;
+}
 
 export default function Visualizer({
   state,
   mood,
   isKissing = false,
   isShy = false,
+  showMemeVideo = false,
   isDancing = false,
   isSinging = false,
+  isSpeaking = false,
   songTitle,
-  spokenText = "",
-  kissTriggerCount = 0,
+  audioEnergy = 0,
+  onStopAnimation,
+  onDismissMeme,
   onKissEnd,
-  onOpenVideoMatrix,
+  onDismissShy,
+  onOpenVideoManager,
 }: VisualizerProps) {
-  const lookingRef = useRef<HTMLVideoElement>(null);
-  const thinkingRef = useRef<HTMLVideoElement>(null);
-  const talkingRef = useRef<HTMLVideoElement>(null);
-  const kissRef = useRef<HTMLVideoElement>(null);
-
-  // Default mode is continuous looking
-  const [activeMode, setActiveMode] = useState<AvatarVideoMode>("looking");
-
-  // Multi-Character Avatar Matrix State
-  const [activeCharacter, setActiveCharacter] = useState<AvatarCharacterId>(() =>
-    getActiveAvatarCharacter()
+  const [character, setCharacter] = useState<AvatarCharacterId>(() =>
+    getActiveCharacter()
   );
-  const [customUrls, setCustomUrls] = useState<Record<VideoSlot, string | null>>({
-    looking: null,
-    thinking: null,
-    talking: null,
-    kiss: null,
-  });
-  const createdUrlsRef = useRef<string[]>([]);
+  const [customVideos, setCustomVideos] = useState<CustomVideoEntry[]>([]);
+  const [vocalEmotion, setVocalEmotion] = useState<AvatarVocalEmotion>(() =>
+    voiceEmotionService.getCurrentEmotion()
+  );
 
-  const reloadCharacterMedia = useCallback(async () => {
-    const charId = getActiveAvatarCharacter();
-    setActiveCharacter(charId);
+  const loadVideos = async () => {
+    setCharacter(getActiveCharacter());
+    const list = await fetchCustomVideos();
+    setCustomVideos(list);
+  };
 
-    const blobs = await getCharacterCustomVideos(charId);
-
-    // Revoke previous Object URLs cleanly to prevent memory leaks
-    createdUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-    createdUrlsRef.current = [];
-
-    const nextUrls: Record<VideoSlot, string | null> = {
-      looking: null,
-      thinking: null,
-      talking: null,
-      kiss: null,
+  useEffect(() => {
+    loadVideos();
+    const handler = () => {
+      loadVideos();
     };
+    window.addEventListener("nexa-custom-videos-updated", handler);
+    const unsub = voiceEmotionService.subscribe((snap) => {
+      setVocalEmotion(snap.emotion);
+    });
+    return () => {
+      window.removeEventListener("nexa-custom-videos-updated", handler);
+      unsub();
+    };
+  }, []);
 
-    ALL_VIDEO_SLOTS.forEach((slot) => {
-      const blob = blobs[slot];
-      if (blob) {
-        const objUrl = URL.createObjectURL(blob);
-        createdUrlsRef.current.push(objUrl);
-        nextUrls[slot] = objUrl;
+  // Background preload all media slots for the active character so slot switches are instant with zero blank frames
+  useEffect(() => {
+    const urlsToWarm = new Set<string>(Object.values(DEFAULT_VIDEO_URLS));
+    urlsToWarm.add("/shy.mp4");
+    for (const v of customVideos) {
+      if (v.characterId === character && v.urlPath) {
+        urlsToWarm.add(v.urlPath);
       }
+    }
+    urlsToWarm.forEach((u) => {
+      void preloadMediaIntoMemory(u);
     });
+  }, [character, customVideos]);
 
-    setCustomUrls(nextUrls);
-  }, []);
+  // Strictly gate talking video on active speech/singing/dancing
+  const activelyVocal =
+    state === "speaking" ||
+    Boolean(isSpeaking) ||
+    Boolean(isSinging) ||
+    Boolean(isDancing);
 
+  let rawSlot: VideoSlot = "looking";
+  if (isKissing) {
+    rawSlot = "kiss";
+  } else if (mood === "angry" || vocalEmotion === "angry") {
+    rawSlot = "angry";
+  } else if (
+    mood === "crying" ||
+    mood === "sad" ||
+    vocalEmotion === "crying" ||
+    vocalEmotion === "sad"
+  ) {
+    rawSlot = "crying";
+  } else if (activelyVocal) {
+    rawSlot = "talking";
+  } else if (state === "processing") {
+    rawSlot = "thinking";
+  } else {
+    rawSlot = "looking";
+  }
+
+  // Anti-cut hysteresis: prevent brief micro-gaps between audio sentences from chopping/restarting videos
+  const [activeSlot, setActiveSlot] = useState<VideoSlot>(rawSlot);
   useEffect(() => {
-    reloadCharacterMedia();
-    const handleMediaUpdate = () => {
-      reloadCharacterMedia();
-    };
-    window.addEventListener("nexa-custom-videos-updated", handleMediaUpdate);
-    window.addEventListener("nexa-avatar-character-changed", handleMediaUpdate);
-    return () => {
-      window.removeEventListener("nexa-custom-videos-updated", handleMediaUpdate);
-      window.removeEventListener("nexa-avatar-character-changed", handleMediaUpdate);
-      createdUrlsRef.current.forEach((url) => URL.revokeObjectURL(url));
-      createdUrlsRef.current = [];
-    };
-  }, [reloadCharacterMedia]);
+    if (rawSlot === activeSlot) return;
+    if (
+      rawSlot === "kiss" ||
+      rawSlot === "angry" ||
+      rawSlot === "crying" ||
+      rawSlot === "talking"
+    ) {
+      setActiveSlot(rawSlot);
+      return;
+    }
+    const holdMs = activeSlot === "talking" ? 340 : rawSlot === "thinking" ? 70 : 120;
+    const t = setTimeout(() => setActiveSlot(rawSlot), holdMs);
+    return () => clearTimeout(t);
+  }, [rawSlot, activeSlot]);
 
-  const charConfig = getCharacterConfig(activeCharacter);
-
-  // Resolve final source URL for each action slot:
-  // Priority 1: Custom uploaded IndexedDB Blob for the active character
-  // Priority 2: Bundled stock asset for that character (if any, e.g. Purple Olivia)
-  // Priority 3: Another uploaded clip from the SAME character (e.g. 'looking') so character stays consistent
-  const resolveSlotSrc = (slot: VideoSlot): string | null => {
-    if (customUrls[slot]) return customUrls[slot];
-    if (charConfig.stockAssets[slot]) return charConfig.stockAssets[slot] || null;
-    if (customUrls.looking) return customUrls.looking;
-    if (customUrls.talking) return customUrls.talking;
-    if (customUrls.thinking) return customUrls.thinking;
-    if (customUrls.kiss) return customUrls.kiss;
-    return null;
-  };
-
-  const lookingSrc = resolveSlotSrc("looking");
-  const talkingSrc = resolveSlotSrc("talking");
-  const thinkingSrc = resolveSlotSrc("thinking");
-  const kissSrc = resolveSlotSrc("kiss");
-
-  const activeModeSrc =
-    activeMode === "kiss"
-      ? kissSrc
-      : activeMode === "talking"
-      ? talkingSrc
-      : activeMode === "thinking"
-      ? thinkingSrc
-      : lookingSrc;
-
-  // Live Vocal Emotion tracking from voiceEmotionService
-  const [vocalEmotion, setVocalEmotion] = useState<VocalEmotionData>({
-    emotion: "neutral",
-    intensity: 0,
-    trigger: "sentiment",
-  });
-
-  useEffect(() => {
-    const unsubscribe = voiceEmotionService.subscribe((data) => {
-      setVocalEmotion(data);
-    });
-    return unsubscribe;
-  }, []);
-
-  // Zero-GPU-Overhead Switcher: strictly decode and play ONLY the single active video at 60 FPS
-  const syncActivePlayback = useCallback(
-    (mode: AvatarVideoMode, resetKissTime = false) => {
-      const refMap: Record<AvatarVideoMode, React.RefObject<HTMLVideoElement | null>> = {
-        looking: lookingRef,
-        talking: talkingRef,
-        thinking: thinkingRef,
-        kiss: kissRef,
-      };
-
-      (Object.keys(refMap) as AvatarVideoMode[]).forEach((key) => {
-        const vid = refMap[key].current;
-        if (!vid) return;
-        if (key === mode) {
-          vid.muted = true;
-          vid.playsInline = true;
-          if (key === "kiss" && resetKissTime) {
-            vid.currentTime = 0;
-          }
-          const p = vid.play();
-          if (p !== undefined) {
-            p.catch((err) => {
-              console.debug("[Nexa Video] Auto-play pending interaction:", err);
-            });
-          }
-        } else {
-          if (!vid.paused) {
-            vid.pause();
-          }
-        }
-      });
-    },
-    []
+  const customMatch = customVideos.find(
+    (v) => v.characterId === character && v.slot === activeSlot
+  );
+  const characterIdleFallback = customVideos.find(
+    (v) => v.characterId === character && v.slot === "looking"
   );
 
-  // Determine active video mode based on app state
-  useEffect(() => {
-    if (isKissing) {
-      setActiveMode("kiss");
-      syncActivePlayback("kiss", true);
-    } else if (state === "speaking" || Boolean(spokenText) || isSinging || isDancing) {
-      setActiveMode("talking");
-      syncActivePlayback("talking");
-    } else if (state === "processing") {
-      setActiveMode("thinking");
-      syncActivePlayback("thinking");
-    } else {
-      setActiveMode("looking");
-      syncActivePlayback("looking");
-    }
-  }, [
-    state,
-    isKissing,
-    spokenText,
-    isSinging,
-    isDancing,
-    kissTriggerCount,
-    lookingSrc,
-    talkingSrc,
-    thinkingSrc,
-    kissSrc,
-    syncActivePlayback,
-  ]);
+  // Prefer the selected character's own uploaded media/idle slot before bundled Purple fallback
+  const resolvedEntry = !isShy ? customMatch || characterIdleFallback : undefined;
+  const targetRawSrc = isShy
+    ? "/shy.mp4"
+    : resolvedEntry?.urlPath || DEFAULT_VIDEO_URLS[activeSlot];
+  const targetIsPhoto = !isShy && Boolean(resolvedEntry) && isImageMedia(resolvedEntry);
 
-  // Autoplay bootstrap on mount and first user interaction
+  // Dual-layer persistent crossfade buffers so switching media never wipes the canvas to blank black
+  const initialCachedSrc = videoBlobUrlCache.get(targetRawSrc) || targetRawSrc;
+  const [layers, setLayers] = useState<[MediaLayerState, MediaLayerState]>([
+    { src: initialCachedSrc, rawSrc: targetRawSrc, isPhoto: targetIsPhoto },
+    { src: initialCachedSrc, rawSrc: targetRawSrc, isPhoto: targetIsPhoto },
+  ]);
+  const [visibleLayer, setVisibleLayer] = useState<0 | 1>(0);
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+  const visibleLayerRef = useRef<0 | 1>(0);
+  visibleLayerRef.current = visibleLayer;
+  const pendingSwapRef = useRef<{ layerIdx: 0 | 1; rawSrc: string } | null>(null);
+  const layerRefs = useRef<[HTMLVideoElement | null, HTMLVideoElement | null]>([null, null]);
+
   useEffect(() => {
-    syncActivePlayback(activeMode);
-    const handleInteract = () => {
-      syncActivePlayback(activeMode);
-      window.removeEventListener("click", handleInteract);
-      window.removeEventListener("keydown", handleInteract);
-      window.removeEventListener("touchstart", handleInteract);
-    };
-    window.addEventListener("click", handleInteract);
-    window.addEventListener("keydown", handleInteract);
-    window.addEventListener("touchstart", handleInteract);
+    let cancelled = false;
+    const frontIdx = visibleLayerRef.current;
+    const current = layersRef.current[frontIdx];
+    if (current.rawSrc === targetRawSrc && current.isPhoto === targetIsPhoto) {
+      pendingSwapRef.current = null;
+      return;
+    }
+
+    const nextIdx: 0 | 1 = frontIdx === 0 ? 1 : 0;
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    void preloadMediaIntoMemory(targetRawSrc).then((resolvedUrl) => {
+      if (cancelled) return;
+      const existingStandby = layersRef.current[nextIdx];
+      const vidEl = layerRefs.current[nextIdx];
+
+      // If standby buffer already has this exact media loaded and ready, reveal seamlessly immediately
+      if (
+        existingStandby.src === resolvedUrl &&
+        existingStandby.rawSrc === targetRawSrc &&
+        existingStandby.isPhoto === targetIsPhoto &&
+        (targetIsPhoto || (vidEl && vidEl.readyState >= 2))
+      ) {
+        if (vidEl) {
+          if (isKissing || isShy) vidEl.currentTime = 0;
+          vidEl.play().catch(() => {});
+        }
+        pendingSwapRef.current = null;
+        setVisibleLayer(nextIdx);
+        return;
+      }
+
+      pendingSwapRef.current = { layerIdx: nextIdx, rawSrc: targetRawSrc };
+      setLayers((prev) => {
+        const copy: [MediaLayerState, MediaLayerState] = [{ ...prev[0] }, { ...prev[1] }];
+        copy[nextIdx] = {
+          src: resolvedUrl,
+          rawSrc: targetRawSrc,
+          isPhoto: targetIsPhoto,
+        };
+        return copy;
+      });
+
+      safetyTimer = setTimeout(() => {
+        if (cancelled) return;
+        if (
+          pendingSwapRef.current &&
+          pendingSwapRef.current.layerIdx === nextIdx &&
+          pendingSwapRef.current.rawSrc === targetRawSrc
+        ) {
+          pendingSwapRef.current = null;
+          setVisibleLayer(nextIdx);
+        }
+      }, 650);
+    });
 
     return () => {
-      window.removeEventListener("click", handleInteract);
-      window.removeEventListener("keydown", handleInteract);
-      window.removeEventListener("touchstart", handleInteract);
+      cancelled = true;
+      if (safetyTimer) clearTimeout(safetyTimer);
     };
-  }, [activeMode, syncActivePlayback]);
+  }, [targetRawSrc, targetIsPhoto, isKissing, isShy]);
 
-  // Handle completion of the full giving kiss video
-  const handleKissEnded = useCallback(() => {
-    if (onKissEnd) {
-      onKissEnd();
+  const handleLayerReady = (layerIdx: 0 | 1, rawSrc: string) => {
+    const vid = layerRefs.current[layerIdx];
+    if (vid) {
+      vid.play().catch(() => {});
     }
-    const nextMode: AvatarVideoMode =
-      state === "speaking" || Boolean(spokenText) || isSinging || isDancing
-        ? "talking"
-        : state === "processing"
-        ? "thinking"
-        : "looking";
-    setActiveMode(nextMode);
-    syncActivePlayback(nextMode);
-  }, [onKissEnd, state, spokenText, isSinging, isDancing, syncActivePlayback]);
-
-  const handleOpenMatrix = () => {
-    if (onOpenVideoMatrix) {
-      onOpenVideoMatrix();
-    } else {
-      window.dispatchEvent(new CustomEvent("nexa-open-custom-videos-manager"));
+    if (
+      pendingSwapRef.current &&
+      pendingSwapRef.current.layerIdx === layerIdx &&
+      pendingSwapRef.current.rawSrc === rawSrc
+    ) {
+      pendingSwapRef.current = null;
+      setVisibleLayer(layerIdx);
     }
   };
 
-  const isShocked = vocalEmotion.emotion === "shocked";
-  const isHappy = vocalEmotion.emotion === "happy" || vocalEmotion.emotion === "flattered";
-  const isCurrentlyShy =
-    isShy || mood === "shy" || vocalEmotion.emotion === "flattered" || vocalEmotion.emotion === "shy";
+  // Ensure active visible video always keeps playing smoothly
+  useEffect(() => {
+    const activeVid = layerRefs.current[visibleLayer];
+    if (activeVid && !layers[visibleLayer].isPhoto) {
+      activeVid.play().catch(() => {});
+    }
+  }, [visibleLayer, layers]);
 
-  // Dynamic Aura Glow according to current active video mode
-  const getGlowStyles = () => {
-    if (activeMode === "kiss") {
-      return "border-rose-400 shadow-[0_0_65px_rgba(244,63,94,0.65)] ring-1 ring-rose-400/50";
+  // If Kiss triggers while a static image is shown (no video onEnded event), settle cleanly
+  useEffect(() => {
+    if (isKissing && targetIsPhoto) {
+      const t = setTimeout(() => onKissEnd?.(), 3200);
+      return () => clearTimeout(t);
     }
-    if (activeMode === "thinking") {
-      return "border-amber-400/80 shadow-[0_0_55px_rgba(245,158,11,0.55)] ring-1 ring-amber-400/40";
-    }
-    if (activeMode === "talking") {
-      return "border-cyan-400/80 shadow-[0_0_55px_rgba(6,182,212,0.55)] ring-1 ring-cyan-400/40";
-    }
-    if (state === "listening") {
-      return "border-orange-500/70 shadow-[0_0_45px_rgba(249,115,22,0.45)]";
-    }
-    return "border-amber-500/40 shadow-[0_0_35px_rgba(245,158,11,0.25)]";
+  }, [isKissing, targetIsPhoto, onKissEnd]);
+
+  const scaleBoost = 1.01 + Math.min(0.025, audioEnergy * 0.05);
+  const activeCharMeta =
+    CHARACTER_PILLS.find((c) => c.id === character) || CHARACTER_PILLS[2];
+  const slotInfo = isShy
+    ? { label: "Blushing", dotClass: "bg-pink-400" }
+    : SLOT_META[activeSlot];
+
+  const renderSlotIcon = () => {
+    if (isShy || activeSlot === "kiss") return <Heart size={13} className="text-pink-300" />;
+    if (activeSlot === "angry") return <Flame size={13} className="text-rose-400" />;
+    if (activeSlot === "crying") return <Droplets size={13} className="text-sky-300" />;
+    if (activeSlot === "talking") return <Mic size={13} className="text-amber-300" />;
+    if (activeSlot === "thinking") return <Brain size={13} className="text-cyan-300" />;
+    return <Eye size={13} className="text-white/80" />;
   };
 
   return (
-    <div className="relative flex flex-col items-center justify-center w-full max-w-2xl mx-auto px-4 select-none pointer-events-auto">
-      {/* Dynamic Ambient Background Aura */}
-      <div
-        className={`absolute -inset-6 rounded-3xl blur-[85px] transition-all duration-700 pointer-events-none opacity-50 ${
-          activeMode === "kiss"
-            ? "bg-gradient-to-r from-pink-600 via-rose-500 to-purple-500 scale-105 opacity-70"
-            : activeMode === "thinking"
-            ? "bg-gradient-to-r from-amber-600 via-yellow-500 to-orange-500 scale-105 opacity-60"
-            : activeMode === "talking"
-            ? "bg-gradient-to-r from-cyan-600 via-teal-500 to-emerald-500 scale-105 opacity-65"
-            : state === "listening"
-            ? "bg-gradient-to-r from-orange-600 via-amber-500 to-yellow-400 opacity-55"
-            : "bg-gradient-to-r from-amber-600/30 via-amber-500/20 to-yellow-600/20"
-        }`}
-      />
-
-      {/* Main High-Definition Video Avatar Frame */}
-      <motion.div
-        animate={
-          activeMode === "kiss"
-            ? { scale: [1, 1.02, 1], y: [0, -4, 0] }
-            : activeMode === "talking"
-            ? { scale: [1, 1.015, 1], y: [0, -2, 0] }
-            : activeMode === "thinking"
-            ? { scale: [1, 0.99, 1] }
-            : { x: 0, y: 0, scale: 1 }
-        }
-        transition={{
-          repeat: Infinity,
-          duration: activeMode === "kiss" ? 2.4 : activeMode === "talking" ? 1.5 : 2.0,
-          ease: "easeInOut",
-        }}
-        className={`relative w-full aspect-video max-h-[460px] rounded-2xl overflow-hidden bg-black/95 backdrop-blur-md border transition-all duration-500 ${getGlowStyles()}`}
-      >
-        {/* Empty Character State Fallback (e.g. Pink Hair / Realistic AI with 0/4 clips uploaded yet) */}
-        {!activeModeSrc && (
-          <div className="absolute inset-0 z-10 flex flex-col items-center justify-center bg-gradient-to-br from-neutral-950 via-purple-950/30 to-neutral-950 p-6 text-center">
-            <div className="p-3.5 rounded-2xl bg-purple-500/15 border border-purple-400/30 text-purple-300 mb-3">
-              <Film size={28} />
-            </div>
-            <h3 className="text-base font-bold text-white">{charConfig.name}</h3>
-            <p className="text-xs text-neutral-400 max-w-sm mt-1">
-              No video clips uploaded for this character yet. Add Looking, Talking, Thinking, or Kiss videos in one click.
-            </p>
-            <button
-              onClick={handleOpenMatrix}
-              className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-purple-500/25 hover:bg-purple-500/35 text-purple-200 border border-purple-400/50 text-xs font-semibold transition-all cursor-pointer"
-            >
-              <Upload size={14} />
-              <span>Upload Videos for {charConfig.shortLabel}</span>
-            </button>
+    <div className="relative w-full h-full flex items-center justify-center select-none pointer-events-none">
+      {/* Centered 16:9 Stage Column (Toolbar + Video Frame aligned flush left & right) */}
+      <div className="flex flex-col items-center justify-center gap-2 w-[min(94vw,calc((100dvh-190px)*16/9),1040px)] min-w-[280px]">
+        {/* Stage Top Toolbar Row */}
+        <div className="w-full flex items-center justify-between gap-2 pointer-events-auto">
+          <div className="flex items-center gap-1 p-1 rounded-full bg-black/75 border border-white/10 backdrop-blur-md shadow-xl">
+            {CHARACTER_PILLS.map((pill) => {
+              const isSelected = character === pill.id;
+              return (
+                <button
+                  key={pill.id}
+                  type="button"
+                  onClick={() => {
+                    setCharacter(pill.id);
+                    setActiveCharacter(pill.id);
+                  }}
+                  className={`flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                    isSelected
+                      ? pill.activeClass
+                      : "text-white/70 hover:text-white hover:bg-white/10"
+                  }`}
+                >
+                  <span>{pill.emoji}</span>
+                  <span>{pill.label}</span>
+                  {isSelected && (
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        pill.id === "realistic" ? "bg-black/80" : "bg-white"
+                      }`}
+                    />
+                  )}
+                </button>
+              );
+            })}
           </div>
-        )}
 
-        {/* 1. Continuous Looking Video */}
-        {lookingSrc && (
-          <video
-            key={`looking-${activeCharacter}-${lookingSrc}`}
-            ref={lookingRef}
-            src={lookingSrc}
-            playsInline
-            muted
-            loop
-            autoPlay={activeMode === "looking"}
-            preload={activeMode === "looking" ? "auto" : "metadata"}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ease-in-out ${
-              activeMode === "looking" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
-            }`}
-          />
-        )}
-
-        {/* 2. Talking Video */}
-        {talkingSrc && (
-          <video
-            key={`talking-${activeCharacter}-${talkingSrc}`}
-            ref={talkingRef}
-            src={talkingSrc}
-            playsInline
-            muted
-            loop
-            autoPlay={activeMode === "talking"}
-            preload={activeMode === "talking" ? "auto" : "metadata"}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ease-in-out ${
-              activeMode === "talking" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
-            }`}
-          />
-        )}
-
-        {/* 3. Thinking Video */}
-        {thinkingSrc && (
-          <video
-            key={`thinking-${activeCharacter}-${thinkingSrc}`}
-            ref={thinkingRef}
-            src={thinkingSrc}
-            playsInline
-            muted
-            loop
-            autoPlay={activeMode === "thinking"}
-            preload={activeMode === "thinking" ? "auto" : "metadata"}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ease-in-out ${
-              activeMode === "thinking" ? "opacity-100 z-10" : "opacity-0 z-0 pointer-events-none"
-            }`}
-          />
-        )}
-
-        {/* 4. Giving Kiss Full Video */}
-        {kissSrc && (
-          <video
-            key={`kiss-${activeCharacter}-${kissSrc}`}
-            ref={kissRef}
-            src={kissSrc}
-            playsInline
-            muted
-            autoPlay={activeMode === "kiss"}
-            preload={activeMode === "kiss" ? "auto" : "metadata"}
-            onEnded={handleKissEnded}
-            className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ease-in-out ${
-              activeMode === "kiss" ? "opacity-100 z-20" : "opacity-0 z-0 pointer-events-none"
-            }`}
-          />
-        )}
-
-        {/* Clean Live Reply / Spoken Subtitle Text Overlay */}
-        <AnimatePresence>
-          {spokenText && (activeMode === "talking" || state === "speaking") && (
-            <motion.div
-              initial={{ opacity: 0, y: 8, scale: 0.96 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 5, scale: 0.98 }}
-              transition={{ duration: 0.2 }}
-              className="absolute bottom-11 left-5 right-5 z-30 pointer-events-none flex justify-center"
+          {onOpenVideoManager ? (
+            <button
+              type="button"
+              onClick={onOpenVideoManager}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-black/75 hover:bg-white/10 border border-white/15 text-xs font-semibold text-white/90 backdrop-blur-md shadow-xl transition-all hover:scale-[1.02] cursor-pointer"
+              title="Open 12-Video Matrix Manager"
             >
-              <div className="max-w-xl px-5 py-2.5 rounded-2xl bg-black/85 backdrop-blur-md border border-white/15 shadow-[0_4px_30px_rgba(0,0,0,0.8)] text-center">
-                <p className="text-xs sm:text-sm md:text-base font-medium text-white/95 leading-relaxed tracking-wide drop-shadow-sm select-text">
-                  {spokenText}
-                </p>
-              </div>
-            </motion.div>
+              <Film size={13} className="text-amber-400" />
+              <span>12-Video Matrix</span>
+            </button>
+          ) : (
+            <div />
           )}
-        </AnimatePresence>
+        </div>
 
-        {/* Subtle Scanline / Vignette Overlay */}
-        <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-black/60 via-transparent to-black/30 z-20" />
-
-        {/* Top-Right Mode Badge Indicator */}
-        <div className="absolute top-3.5 right-3.5 z-30 flex items-center gap-2 pointer-events-auto">
-          <AnimatePresence mode="wait">
-            {activeMode === "kiss" ? (
-              <motion.div
-                key="badge-kiss"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-2 px-3 py-1 rounded-full bg-rose-950/80 border border-rose-500/60 backdrop-blur-md text-xs font-mono text-rose-200 shadow-[0_0_20px_rgba(244,63,94,0.6)]"
+        {/* 16:9 Photo / Video Frame with Dual-Layer Crossfade */}
+        <div className="relative w-full aspect-video rounded-2xl md:rounded-3xl overflow-hidden bg-black border border-white/15 shadow-[0_0_80px_rgba(0,0,0,0.95)] flex items-center justify-center">
+          {([0, 1] as const).map((idx) => {
+            const layer = layers[idx];
+            const isFront = visibleLayer === idx;
+            return (
+              <div
+                key={idx}
+                className={`absolute inset-0 transition-opacity duration-200 ${
+                  isFront ? "opacity-100 z-[2]" : "opacity-0 z-[1]"
+                }`}
               >
-                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400 animate-pulse" />
-                <span className="font-semibold">Giving Kiss 💋</span>
-              </motion.div>
-            ) : activeMode === "thinking" ? (
-              <motion.div
-                key="badge-thinking"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-950/80 border border-amber-500/60 backdrop-blur-md text-xs font-mono text-amber-200 shadow-[0_0_15px_rgba(245,158,11,0.5)]"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-400 animate-spin" />
-                <span>Searching Internet... 🧠</span>
-              </motion.div>
-            ) : activeMode === "talking" ? (
-              <motion.div
-                key="badge-talking"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-cyan-950/80 border border-cyan-500/60 backdrop-blur-md text-xs font-mono text-cyan-200 shadow-[0_0_15px_rgba(6,182,212,0.5)]"
-              >
-                {isSinging ? (
-                  <Music className="w-3.5 h-3.5 text-cyan-400 animate-bounce" />
+                {layer.isPhoto ? (
+                  <img
+                    src={layer.src}
+                    alt={`${activeCharMeta.label} ${slotInfo.label}`}
+                    onLoad={() => handleLayerReady(idx, layer.rawSrc)}
+                    style={{ transform: `scale(${scaleBoost})` }}
+                    className="w-full h-full object-cover transition-transform duration-150"
+                  />
                 ) : (
-                  <Radio className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+                  <video
+                    ref={(el) => {
+                      layerRefs.current[idx] = el;
+                    }}
+                    src={layer.src}
+                    preload="auto"
+                    autoPlay
+                    loop={!isKissing && !isShy}
+                    muted
+                    playsInline
+                    onLoadedData={() => handleLayerReady(idx, layer.rawSrc)}
+                    onCanPlay={() => handleLayerReady(idx, layer.rawSrc)}
+                    onEnded={() => {
+                      if (!isFront) return;
+                      if (isKissing) {
+                        onKissEnd?.();
+                        return;
+                      }
+                      if (isShy) {
+                        onDismissShy?.();
+                        return;
+                      }
+                      const v = layerRefs.current[idx];
+                      if (v) {
+                        v.currentTime = 0;
+                        v.play().catch(() => {});
+                      }
+                    }}
+                    style={{ transform: `scale(${scaleBoost})` }}
+                    className="w-full h-full object-cover transition-transform duration-150"
+                  />
                 )}
-                <span>{isSinging ? "Singing" : "Replying"}</span>
-              </motion.div>
-            ) : state === "listening" ? (
-              <motion.div
-                key="badge-listening"
-                initial={{ opacity: 0, scale: 0.8 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-950/80 border border-orange-500/60 backdrop-blur-md text-xs font-mono text-orange-200 shadow-[0_0_15px_rgba(249,115,22,0.4)]"
-              >
-                <Mic className="w-3.5 h-3.5 text-orange-400 animate-pulse" />
-                <span>Listening</span>
-              </motion.div>
-            ) : (
-              <motion.div
-                key="badge-looking"
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 border border-amber-500/30 backdrop-blur-md text-[11px] font-mono text-amber-300/80"
-              >
-                <Eye className="w-3 h-3 text-amber-400/80" />
-                <span>Continuous Looking</span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
+              </div>
+            );
+          })}
 
-        {/* Top-Left Live Vocal Emotion & Reflex Indicator */}
-        <div className="absolute top-3.5 left-3.5 z-30 flex items-center gap-2 pointer-events-auto">
-          <AnimatePresence mode="wait">
-            {isShocked ? (
-              <motion.div
-                key="emotion-shock"
-                initial={{ opacity: 0, scale: 0.8, x: -10 }}
-                animate={{ opacity: 1, scale: 1, x: 0 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/25 border border-amber-400 text-amber-200 text-xs font-mono backdrop-blur-md shadow-[0_0_20px_rgba(251,191,36,0.6)]"
-              >
-                <Zap className="w-3.5 h-3.5 text-amber-300 animate-bounce" />
-                <span className="font-bold">⚡ FEAR / SHOCK FLINCH</span>
-              </motion.div>
-            ) : isCurrentlyShy || isHappy ? (
-              <motion.div
-                key="emotion-shy"
-                initial={{ opacity: 0, scale: 0.8, x: -10 }}
-                animate={{ opacity: 1, scale: 1, x: 0 }}
-                exit={{ opacity: 0, scale: 0.8 }}
-                className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-500/25 border border-rose-400 text-rose-200 text-xs font-mono backdrop-blur-md shadow-[0_0_20px_rgba(244,63,94,0.5)]"
-              >
-                <Heart className="w-3.5 h-3.5 text-rose-400 fill-rose-400 animate-pulse" />
-                <span className="font-bold">Blushing Matched</span>
-              </motion.div>
-            ) : null}
-          </AnimatePresence>
-        </div>
+          {/* Subtle Edge Vignette blending into dark backdrop */}
+          <div
+            className="absolute inset-0 z-[3] pointer-events-none"
+            style={{
+              background:
+                "radial-gradient(ellipse at 50% 48%, transparent 58%, rgba(2,5,8,0.68) 100%)",
+            }}
+          />
 
-        {/* Bottom Status Ticker + Direct Avatar Matrix Quick Button */}
-        <div className="absolute bottom-3 left-4 right-4 z-30 flex items-center justify-between gap-2 pointer-events-auto">
-          <div className="flex items-center gap-2">
-            <span
-              className={`w-2 h-2 rounded-full ${
-                activeMode === "kiss"
-                  ? "bg-rose-400 animate-ping"
-                  : activeMode === "thinking"
-                  ? "bg-amber-400 animate-ping"
-                  : activeMode === "talking"
-                  ? "bg-cyan-400 animate-pulse"
-                  : "bg-emerald-400 animate-pulse"
-              }`}
-            />
-            <span className="text-[11px] font-mono uppercase tracking-wider text-white/75">
-              {activeMode === "kiss"
-                ? "Giving Kiss"
-                : activeMode === "talking"
-                ? "Speaking"
-                : activeMode === "thinking"
-                ? "Searching Internet"
-                : "Continuous Looking"}
+          {/* Top-Left Active Character Badge */}
+          <div className="absolute top-3 left-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-semibold text-white shadow-lg">
+            <span>{activeCharMeta.emoji}</span>
+            <span>{activeCharMeta.label}</span>
+          </div>
+
+          {/* Top-Right Active State Badge */}
+          <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/65 backdrop-blur-md border border-white/15 text-xs font-medium text-white/85 shadow-lg">
+            {renderSlotIcon()}
+            <span>{slotInfo.label}</span>
+          </div>
+
+          {/* Bottom-Left Subtle Status Caption */}
+          <div className="absolute bottom-3 left-3.5 z-20 flex items-center gap-1.5 text-[10px] font-mono tracking-widest uppercase text-white/80 drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
+            <span className={`w-1.5 h-1.5 rounded-full ${slotInfo.dotClass}`} />
+            <span>
+              {activeCharMeta.label.toUpperCase()} • {slotInfo.label.toUpperCase()}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
-            {isSinging && songTitle && (
-              <motion.div
-                initial={{ opacity: 0, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                className="text-xs font-mono text-pink-300 bg-pink-950/80 px-2.5 py-0.5 rounded-full border border-pink-500/40"
-              >
-                ♪ {songTitle}
-              </motion.div>
-            )}
+          {/* Active Audio / Mood Halo (no extra layer over clean Kiss video) */}
+          {(activelyVocal || activeSlot === "angry" || activeSlot === "crying") && !isKissing && (
+            <div
+              className="absolute inset-0 pointer-events-none transition-opacity duration-500 opacity-35"
+              style={{
+                boxShadow:
+                  activeSlot === "angry"
+                    ? "inset 0 0 90px rgba(239,68,68,0.5)"
+                    : activeSlot === "crying"
+                    ? "inset 0 0 90px rgba(56,189,248,0.45)"
+                    : "inset 0 0 70px rgba(245,158,11,0.3)",
+              }}
+            />
+          )}
 
-            <button
-              type="button"
-              onClick={handleOpenMatrix}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-black/75 hover:bg-purple-950/85 text-purple-200 border border-purple-400/45 hover:border-purple-300/80 backdrop-blur-md text-[11px] font-mono font-semibold transition-all cursor-pointer shadow-lg"
-              title="Open 12-Video Multi-Character Avatar Matrix to change character or upload new videos"
-            >
-              <Film size={12} className="text-purple-300" />
-              <span>{charConfig.shortLabel}</span>
-              <span className="text-white/40">•</span>
-              <span className="text-white/85">Change / Add Videos</span>
-            </button>
-          </div>
+          {(isSinging || isDancing) && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-2.5 px-4 py-2 rounded-full bg-black/75 border border-pink-500/40 text-xs font-semibold text-pink-200 backdrop-blur-md shadow-xl z-20">
+              <Sparkles size={13} className="text-pink-400" />
+              <span>{isSinging ? `♪ ${songTitle || "Singing"} ♪` : "Dancing Mode"}</span>
+              {onStopAnimation && (
+                <button
+                  onClick={onStopAnimation}
+                  className="px-2.5 py-0.5 rounded-full bg-pink-500/30 hover:bg-pink-500/50 text-white text-[11px] font-bold cursor-pointer"
+                >
+                  Stop
+                </button>
+              )}
+            </div>
+          )}
+
+          {showMemeVideo && (
+            <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/70 backdrop-blur-sm pointer-events-auto p-4">
+              <div className="relative max-w-md w-full rounded-2xl border border-amber-500/40 bg-[#0b101b] p-6 text-center shadow-2xl">
+                <p className="text-sm font-semibold text-amber-300 mb-4">
+                  Safety boundary active — let&apos;s keep things positive and constructive!
+                </p>
+                {onDismissMeme && (
+                  <button
+                    onClick={onDismissMeme}
+                    className="px-4 py-2 rounded-xl bg-amber-500 text-black text-xs font-bold cursor-pointer"
+                  >
+                    Continue
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
         </div>
-      </motion.div>
+      </div>
     </div>
   );
 }

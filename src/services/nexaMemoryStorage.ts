@@ -2,7 +2,7 @@
 // Production-grade transactional database persistence for NEXA's Advanced Long-Term Memory System
 // Uses IndexedDB as primary structured storage with localStorage synchronization fallback.
 
-import { NexaMemory, MemoryCategory, MemorySettings, ConversationSnapshot } from "../types";
+import { NexaMemory, MemoryCategory, MemorySettings } from "../types";
 
 const DB_NAME = "nexa_memory_system_v2";
 const DB_VERSION = 1;
@@ -222,43 +222,6 @@ class NexaMemoryStorage {
       }
     }
 
-    // 3. Cross-session / Cross-device SQLite synchronization
-    if (typeof window !== "undefined") {
-      try {
-        const res = await fetch("/api/memory", { signal: AbortSignal.timeout(2500) });
-        if (res.ok) {
-          const data = await res.json();
-          const serverMemories: NexaMemory[] = Array.isArray(data?.memories) ? data.memories : [];
-          const db = await this.openDB().catch(() => null);
-          for (const sm of serverMemories) {
-            const localMem = this.memoryCache.get(sm.id);
-            if (!localMem || new Date(sm.updatedAt).getTime() >= new Date(localMem.updatedAt).getTime()) {
-              this.memoryCache.set(sm.id, sm);
-              if (db) {
-                try {
-                  const tx = db.transaction(STORE_MEMORIES, "readwrite");
-                  tx.objectStore(STORE_MEMORIES).put(sm);
-                } catch (_) {}
-              }
-            }
-          }
-          // Push any local-only memories up to SQLite
-          const serverIds = new Set(serverMemories.map((m) => m.id));
-          const toPush = Array.from(this.memoryCache.values()).filter((m) => !serverIds.has(m.id));
-          if (toPush.length > 0) {
-            fetch("/api/memory", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ memories: toPush }),
-            }).catch(() => {});
-          }
-          this.saveMirror();
-        }
-      } catch (syncErr) {
-        console.warn("[NexaMemoryStorage] Server SQLite sync skipped (offline/fallback):", syncErr);
-      }
-    }
-
     this.isInitialized = true;
   }
 
@@ -327,11 +290,6 @@ class NexaMemoryStorage {
       recallCount: memory.recallCount || 0,
       relatedMemoryIds: memory.relatedMemoryIds || [],
       sourceConversationId: memory.sourceConversationId || null,
-      tier: memory.tier || "long_term",
-      projectId: memory.projectId || null,
-      projectName: memory.projectName || null,
-      personalityId: memory.personalityId || "shared",
-      resolutionStatus: memory.resolutionStatus || "open",
     };
 
     // 1. Transactional IndexedDB persistence
@@ -352,13 +310,7 @@ class NexaMemoryStorage {
     this.memoryCache.set(finalMemory.id, finalMemory);
     this.saveMirror();
 
-    // 3. Persist to SQLite backend
     if (typeof window !== "undefined") {
-      fetch("/api/memory", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(finalMemory),
-      }).catch(() => {});
       window.dispatchEvent(new CustomEvent("nexa-memory-changed", { detail: { type: "save", memory: finalMemory } }));
     }
 
@@ -412,7 +364,6 @@ class NexaMemoryStorage {
     this.saveMirror();
 
     if (typeof window !== "undefined") {
-      fetch(`/api/memory/${encodeURIComponent(id)}`, { method: "DELETE" }).catch(() => {});
       window.dispatchEvent(new CustomEvent("nexa-memory-changed", { detail: { type: "delete", id } }));
     }
 
@@ -553,77 +504,6 @@ class NexaMemoryStorage {
     }
 
     return { importedCount, updatedCount };
-  }
-
-  public async listSnapshots(): Promise<ConversationSnapshot[]> {
-    try {
-      const res = await fetch("/api/snapshots", { signal: AbortSignal.timeout(2500) });
-      if (res.ok) {
-        const data = await res.json();
-        return Array.isArray(data?.snapshots) ? data.snapshots : [];
-      }
-    } catch (_) {}
-    if (typeof window !== "undefined") {
-      try {
-        const local = localStorage.getItem("nexa_snapshots_mirror");
-        if (local) return JSON.parse(local);
-      } catch (_) {}
-    }
-    return [];
-  }
-
-  public async saveSnapshot(snap: Partial<ConversationSnapshot> & { title: string; personalityId: string; turns: any[] }): Promise<{ id: string; savedAt: string }> {
-    const id = snap.id || `snap-${Date.now()}`;
-    const savedAt = new Date().toISOString();
-    const full: ConversationSnapshot = {
-      id,
-      title: snap.title,
-      projectId: snap.projectId || null,
-      personalityId: snap.personalityId || "default",
-      summary: snap.summary || "",
-      turns: (snap.turns || []).slice(-80),
-      savedAt,
-    };
-
-    if (typeof window !== "undefined") {
-      try {
-        const existing = await this.listSnapshots();
-        const next = [full, ...existing.filter((s) => s.id !== id)].slice(0, 30);
-        localStorage.setItem("nexa_snapshots_mirror", JSON.stringify(next));
-      } catch (_) {}
-    }
-
-    try {
-      const res = await fetch("/api/snapshots", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(full),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("nexa-snapshots-changed"));
-        }
-        return { id: data.id || id, savedAt: data.savedAt || savedAt };
-      }
-    } catch (_) {}
-
-    return { id, savedAt };
-  }
-
-  public async deleteSnapshot(id: string): Promise<void> {
-    if (typeof window !== "undefined") {
-      try {
-        const existing = await this.listSnapshots();
-        localStorage.setItem("nexa_snapshots_mirror", JSON.stringify(existing.filter((s) => s.id !== id)));
-      } catch (_) {}
-    }
-    try {
-      await fetch(`/api/snapshots/${encodeURIComponent(id)}`, { method: "DELETE" });
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("nexa-snapshots-changed"));
-      }
-    } catch (_) {}
   }
 }
 

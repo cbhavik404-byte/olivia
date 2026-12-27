@@ -1,7 +1,6 @@
 import React, { useState } from "react";
 import { MessageSquare, Send, X, AlertTriangle, CheckCircle, Smartphone, Users } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { recordAuditLog } from "../services/auditClientService";
 
 interface BulkWhatsAppModalProps {
   isOpen: boolean;
@@ -63,13 +62,6 @@ export default function BulkWhatsAppModal({
       // Small pause between browser tab opens
       await new Promise(r => setTimeout(r, 1200));
     }
-    await recordAuditLog({
-      actionType: "bulk_whatsapp_dispatch",
-      target: `${phoneNumbers.length} recipient(s)`,
-      status: "executed",
-      confirmedByUser: isConfirmed,
-      details: `Dispatched WhatsApp Web links to ${phoneNumbers.length} numbers.`,
-    });
     setSendingIndex(null);
   };
 

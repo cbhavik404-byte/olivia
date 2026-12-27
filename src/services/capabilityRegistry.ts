@@ -278,6 +278,78 @@ export const NEXA_CAPABILITY_REGISTRY: NexaCapability[] = [
     limitations: ["Backlog items track concrete capabilities and require approval to move through stages"],
     status: "active",
     examplePrompts: ["NEXA, tumhe update hone ke liye aur kya chahiye?", "Open Self-Improvement Advisor"]
+  },
+  {
+    id: "jarvis_desktop_control",
+    name: "Free JARVIS PC Desktop Agent (Zero Coding)",
+    category: "core",
+    description: "100% free, zero-coding local PC companion package (Windows PowerShell native + macOS/Linux Python) allowing NEXA to launch PC apps, open/list/create/search folders & files, adjust PC volume & media, minimize windows, capture desktop screenshots, and read live CPU/RAM/disk telemetry.",
+    purpose: "Gives NEXA real JARVIS-style control over Bhavik's personal computer without paid tools or coding knowledge.",
+    availableTools: ["launchLocalApp", "openFolderOrPath", "listDirectory", "createFolder", "searchFiles", "controlVolume", "controlWindow", "captureDesktopScreenshot", "lockScreen"],
+    requirements: ["Download & double-click Start_Nexa_JARVIS.bat (Windows) or Start_Nexa_JARVIS_Mac.command (Mac) from the Free PC Installer"],
+    limitations: ["PC must be running the free local desktop agent on localhost:9099 for live OS control"],
+    status: "active",
+    examplePrompts: ["Give me desktop access", "Open Calculator", "Open my Downloads folder", "Increase PC volume", "Take a screenshot of my PC"]
+  },
+  {
+    id: "expressive_emotion_voice_engine",
+    name: "Expressive Per-Emotion Voice Acting (Natural Laugh, Meow, Crying & Anger)",
+    category: "voice_vision",
+    description: "Dynamic sentence-by-sentence emotional vocal engine powered by Gemini 3.8 Flash TTS Voice Design and Live Audio: genuine human laughter, Bhavik's favorite cute 'Meow~' inflection, raw tear-choked crying with trembling pauses, fierce wifey anger on stupidity, blushing shyness, and customizable Olivia Creator balance sliders.",
+    purpose: "Makes Olivia & NEXA sound truly alive and emotionally reactive across every word and mood shift without monotone playback or unnatural 'hee hee' phrasing.",
+    availableTools: ["speakNexaTextStream", "resolveOliviaVoiceStyle", "segmentExpressiveSpeech", "updateOliviaCreatorConfig"],
+    requirements: ["Gemini TTS / Live Audio API"],
+    limitations: ["Full vocal burst expressions (<laugh>, <breath>, <gasp>) work best on gemini-3.8-flash-tts and Gemini Live"],
+    status: "active",
+    examplePrompts: ["Say meow for me", "Speak in a crying voice", "Olivia, laugh naturally", "Open Olivia Voice & Creator Studio"]
+  },
+  {
+    id: "permanent_avatar_videos",
+    name: "Permanent Multi-Character Avatar Videos & Emotion FX",
+    category: "persona",
+    description: "SQLite-backed Custom Video Manager storing avatar video slots (idle, talk, happy, angry, shy, crying, dance, kiss, fly) for purple, pink, and realistic characters with real-time emotion synchronization.",
+    purpose: "Gives Olivia and NEXA living visual presence that reacts to conversation mood, crying, anger, shyness, dancing, and flying kisses.",
+    availableTools: ["uploadAvatarVideo", "switchAvatarCharacter", "syncEmotionOverlay"],
+    requirements: ["Browser video playback & backend SQLite persistence"],
+    limitations: ["Requires uploaded video clips per emotion slot or uses procedural visualizer fallback"],
+    status: "active",
+    examplePrompts: ["Open Avatar Videos", "Switch to realistic avatar", "Play shy animation"]
+  },
+  {
+    id: "ai_image_thumbnail_studio",
+    name: "AI Prompt Image & High-CTR Thumbnail Studio",
+    category: "studio",
+    description: "Built-in Creation Studio image tab with smart Prompt Enhancer (ChatGPT / Nano Banana inspired prompt enrichment), multi-aspect ratios (1:1, 16:9, 9:16, 4:3, 3:4), unlimited multi-photo uploads, and high-CTR YouTube thumbnail hook/canvas compositing.",
+    purpose: "Produces polished images and clickable YouTube thumbnails directly inside NEXA.",
+    availableTools: ["generateStudioImage", "enhanceImagePrompt", "compositeThumbnailCanvas"],
+    requirements: ["Configured image generation quota/API key"],
+    limitations: ["Free tier image resolution & quota depend on active API tier; 4K Nano Banana 2.1 requires a paid API key"],
+    status: "active",
+    examplePrompts: ["Open Creation Studio thumbnail tab", "Enhance and generate a high-CTR AI thumbnail"]
+  },
+  {
+    id: "visual_study_board",
+    name: "Visual Study Board & Exam Question Solver",
+    category: "productivity",
+    description: "Persistent Study Box storing subjects, exam question difficulty grading (EASY/MEDIUM/HARD), formulas, and step-by-step ASCII blackboard visual diagrams integrated with Aoi Sensei and Olivia.",
+    purpose: "Helps Bhavik master school/exam chapters visually and pick up immediately across sessions.",
+    availableTools: ["open_study_board", "close_study_board", "syncStudyBox"],
+    requirements: ["localStorage persistence"],
+    limitations: ["Best experienced with visual breakdown prompts or Aoi Sensei mode"],
+    status: "active",
+    examplePrompts: ["Open my Study Board", "See the study box and start teaching me visually"]
+  },
+  {
+    id: "owner_access_vault",
+    name: "Owner Access Control & Time-Limited Buyer Links",
+    category: "core",
+    description: "Creator-protected access vault allowing Bhavik to issue revocable client access links (1 Minute test, 1 Day, 7 Days, 30 Days, Lifetime), lock devices by cookie/fingerprint, inspect active sessions, and run automated live proof enforcement tests.",
+    purpose: "Lets Bhavik safely monetize and share temporary or paid NEXA access with clients.",
+    availableTools: ["createOwnerInvite", "revokeOwnerInvite", "verifyEnforcementProofTest"],
+    requirements: ["Owner PIN verification & shared deployment URL for external buyers"],
+    limitations: ["Local AI Studio container storage resets or stays isolated between ais-dev and ais-pre unless upgraded to cloud DB (Firestore/PostgreSQL)"],
+    status: "active",
+    examplePrompts: ["Open Owner Access", "Generate a 1-day buyer access link"]
   }
 ];
 
@@ -303,6 +375,31 @@ export class CapabilityRegistry {
   }
 
   /**
+   * Summarizes high-impact roadmap upgrades + Google AI Studio / Gemini API potential
+   * that can make Olivia & NEXA dramatically stronger.
+   */
+  public generateUpgradeAndAIStudioRoadmap(): string {
+    return [
+      "## ACTIVE COGNITIVE ARCHITECTURE SYSTEMS:",
+      "1. **Semantic Vector Long-Term Memory (`gemini-embedding-2`):** Cosine vector similarity + hybrid lexical recall across project history and preferences.",
+      "2. **Real-Time Lip-Sync Avatar Blendshapes:** Phoneme visemes & audio-energy-reactive facial blendshapes synchronized with speech.",
+      "3. **Proactive Morning & Evening Briefings:** Daily synthesis of active project memories, habits, and research takeaways.",
+      "4. **Background Autonomous Research Loops:** Scheduled Google Search grounded research pipelines automatically archived into semantic vector memory.",
+      "",
+      "## NEXT HIGH-IMPACT UPGRADES WE CAN BUILD INTO NEXA:",
+      "1. **Cross-Device Cloud Sync (Firebase Firestore / Cloud SQL):** Share one persistent brain and access vault across containers.",
+      "2. **Full Google Workspace OAuth:** Expand into Calendar, Drive, Docs, Sheets, and Slides.",
+      "",
+      "## GOOGLE AI STUDIO POTENTIAL (FREE VS PAID API TIER):",
+      "- **Frontier Coding & Deep Reasoning (Paid Key):** `gemini-4-neon` & `gemini-4-carbon` with `ThinkingLevel.XHIGH` for deep software architecture and reasoning.",
+      "- **4K Nano Banana Images & Thumbnails (Paid Key):** `gemini-3.1-flash-lite-image` & `gemini-nano-banana-3` for sharp text in thumbnails, multi-photo consistency, and 4K exports.",
+      "- **Video & Interactive Worlds (Paid Key):** `gemini-omni-1.2-flash` (Veo video generation) and `genie-4` (live 720p playable interactive worlds via WebRTC).",
+      "- **AI Music & Managed Cloud Agents (Paid Key):** `lyria-3-clip-preview` / `lyria-3-pro-preview`, `antigravity-preview-09-2026`, and `deep-research-preview-04-2026`.",
+      "- **Live Voice, Translation & Decisions:** `gemini-4-live`, `gemini-4-live-translate`, `gemini-3.5-transcribe`, `gemini-decision-1`."
+    ].join("\n");
+  }
+
+  /**
    * Generates a complete, truthful, non-hallucinatory self-description
    * dynamically from the structured registry (Sections 32 & 33).
    */
@@ -318,7 +415,7 @@ export class CapabilityRegistry {
 
     const sections = [
       "## WHAT I AM",
-      "I am Nexa — an advanced AI agent designed for human-like conversational intelligence, autonomous task execution, and deep contextual reasoning. I am transparently an AI, but I interact with the conversational flow, emotional intelligence, timing, and problem-solving tenacity of a real, dedicated partner.",
+      "I am Nexa (with specialized personas including Olivia / Oliviya, Zoya, COCO, and Aoi Sensei) — Bhavik's personal AI companion, expressive voice partner, and autonomous Web OS.",
       "",
       "## COMPLETE CAPABILITY REGISTRY (CURRENT ACTIVE SYSTEM):"
     ];
@@ -334,8 +431,10 @@ export class CapabilityRegistry {
       sections.push("");
     });
 
+    sections.push(this.generateUpgradeAndAIStudioRoadmap());
+    sections.push("");
     sections.push("## CORE BEHAVIORAL PROMISE:");
-    sections.push("1. **Truth First, Always**: I don't give fake validation, sycophantic praise, or robotic disclaimers.");
+    sections.push("1. **Truth First, Always**: I clearly separate active features from planned upgrades and free vs paid Google AI Studio capabilities.");
     sections.push("2. **Task Persistence**: I follow UNDERSTAND → THINK → PLAN → ACT → OBSERVE → VERIFY. I never claim 'Done' before verifying success.");
     sections.push("3. **Context & Memory Continuity**: I maintain your conversation state, remember durable facts across sessions, and pick up seamlessly when you say 'Continue'.");
 

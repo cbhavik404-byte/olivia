@@ -1,9 +1,10 @@
 import React, { useState, useRef, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { MessageSquare, Send, Trash2, X, Sparkles, Rocket, Zap, Bot, Plus, GraduationCap, ImagePlus, Eye, Image as ImageIcon, Heart, Brain, Volume2, VolumeX, Loader2, Square, Play } from "lucide-react";
-import { ChatMessage, Personality } from "../types";
-import { getNexaAudioWithMetadata } from "../services/geminiService";
-import { playPCM, stopAllPCM } from "../utils/audioUtils";
+import { MessageSquare, Send, Trash2, X, Sparkles, Rocket, Zap, Bot, Plus, GraduationCap, ImagePlus, Eye, Image as ImageIcon, Heart, Brain, Volume2, VolumeX, Loader2, Square, Play, Laugh } from "lucide-react";
+import { ChatMessage, MemeResult, Personality } from "../types";
+import { MemeCard } from "./MemeCard";
+import { speakNexaTextStream } from "../services/geminiService";
+import { primeMobileAudioContext, stopAllPCM } from "../utils/audioUtils";
 
 interface CornerChatBoxProps {
   isOpen: boolean;
@@ -17,6 +18,9 @@ interface CornerChatBoxProps {
   isSessionActive: boolean;
   autoSpeakChat?: boolean;
   onToggleAutoSpeakChat?: () => void;
+  onCycleMessageMeme?: (msgId: string) => void;
+  onRoastMeme?: (meme: MemeResult) => void;
+  onReactMemeVoice?: (meme: MemeResult) => void;
 }
 
 export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
@@ -29,8 +33,11 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
   onClearChat,
   activePersona,
   isSessionActive,
-  autoSpeakChat = false,
+  autoSpeakChat = true,
   onToggleAutoSpeakChat,
+  onCycleMessageMeme,
+  onRoastMeme,
+  onReactMemeVoice,
 }) => {
   const [inputText, setInputText] = useState("");
   const [attachedImage, setAttachedImage] = useState<string | null>(null);
@@ -39,6 +46,7 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
 
   const handleSpeakMessage = async (msgId: string, text: string, idx: number) => {
+    primeMobileAudioContext();
     if (speakingMsgId === msgId) {
       stopAllPCM();
       setSpeakingMsgId(null);
@@ -48,23 +56,17 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
     setSpeakingMsgId(msgId);
     try {
       const prevUserPrompt = idx > 0 && messages[idx - 1]?.sender === "user" ? messages[idx - 1].text : undefined;
-      const res = await getNexaAudioWithMetadata(text, activePersona.defaultVoice, false, {
+      const savedPitch = parseFloat(localStorage.getItem("nexa_voice_pitch") || "1.0") || 1.0;
+      await speakNexaTextStream(text, activePersona.defaultVoice, false, {
         personalityId: activePersona.id,
         userPrompt: prevUserPrompt,
+        pitch: savedPitch,
+        volumeMultiplier: 1.5,
       });
-      if (res.audioData) {
-        const savedPitch = parseFloat(localStorage.getItem("nexa_voice_pitch") || "1.0") || 1.0;
-        await playPCM(
-          res.audioData,
-          1.5,
-          savedPitch * (res.pitchFactor || 1.0),
-          res.playbackSpeed
-        );
-      }
     } catch (err) {
       console.warn("[CornerChatBox] TTS speak error:", err);
     } finally {
-      setSpeakingMsgId(null);
+      setSpeakingMsgId((current) => (current === msgId ? null : current));
     }
   };
 
@@ -158,6 +160,7 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
     const textToSend = inputText.trim();
     if (!textToSend && !attachedImage) return;
 
+    primeMobileAudioContext();
     onSendMessage(textToSend, attachedImage || undefined);
     setInputText("");
     setAttachedImage(null);
@@ -165,6 +168,7 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
 
   const handleQuickImageAction = (promptText: string) => {
     if (!attachedImage) return;
+    primeMobileAudioContext();
     onSendMessage(promptText, attachedImage);
     setInputText("");
     setAttachedImage(null);
@@ -206,13 +210,13 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
     "Zoya, roast me brutally!",
     "Give me one kiss, nakhrewali! 💋",
   ] : activePersona.id === "oliviya" ? [
-    "Biwi ji, itne nakhre kyun dikha rahi ho aaj? 😉",
-    "Ollie Baby! Roast me with your best savage wifey wit! 🔥",
-    "Uff, thak gaya hoon... apni biwi se thoda pyaar chahiye 💗",
-    "Ollie, help me debug something tricky step-by-step! 💻",
+    "Find funny desi memes and react! 😂",
+    "Oye Mummy, aaj mood kaisa hai? 😉",
+    "Oliviya, let's chill and chat! ❤️",
+    "Give your hubby one kiss! 💋",
   ] : [
+    "Find trending relatable memes and react! 😂",
     "Nexa, roast me with your Zoya wit! 😉",
-    "Uff Bhavik, ab kya naya drama hai? ⚡",
     "Give me one single kiss, nakhrewali! 💋",
     "Check out my screen and give me your honest critique!",
   ];
@@ -229,7 +233,7 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className="fixed bottom-24 left-3 sm:left-6 z-40 w-[92vw] sm:w-[410px] md:w-[440px] h-[550px] max-h-[calc(100dvh-140px)] flex flex-col bg-[#070a10]/95 backdrop-blur-2xl border border-amber-500/30 rounded-2xl shadow-[0_16px_50px_rgba(0,0,0,0.85),0_0_25px_rgba(245,158,11,0.15)] overflow-hidden pointer-events-auto"
+          className="fixed bottom-24 left-3 sm:left-6 z-40 w-[calc(100vw-1.5rem)] sm:w-[410px] md:w-[440px] h-[520px] sm:h-[550px] max-h-[calc(100dvh-115px)] sm:max-h-[calc(100dvh-140px)] flex flex-col bg-[#070a10]/95 backdrop-blur-2xl border border-amber-500/30 rounded-2xl shadow-[0_16px_50px_rgba(0,0,0,0.85),0_0_25px_rgba(245,158,11,0.15)] overflow-hidden pointer-events-auto"
         >
           {/* Drag Overlay Indicator */}
           {isDragging && (
@@ -385,7 +389,10 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
                     {quickPrompts.map((prompt, idx) => (
                       <button
                         key={`quick-prompt-${idx}`}
-                        onClick={() => onSendMessage(prompt)}
+                        onClick={() => {
+                          primeMobileAudioContext();
+                          onSendMessage(prompt);
+                        }}
                         className="text-left text-xs text-cyan-100/85 hover:text-cyan-50 bg-white/[0.03] hover:bg-cyan-500/10 border border-white/5 hover:border-cyan-400/35 rounded-xl px-3 py-2 transition-all"
                       >
                         "{prompt}"
@@ -417,7 +424,10 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
                   {quickPrompts.map((prompt, idx) => (
                     <button
                       key={`quick-prompt-${idx}`}
-                      onClick={() => onSendMessage(prompt)}
+                      onClick={() => {
+                        primeMobileAudioContext();
+                        onSendMessage(prompt);
+                      }}
                       className="text-left text-xs text-amber-200/80 hover:text-amber-100 bg-white/[0.03] hover:bg-amber-500/10 border border-white/5 hover:border-amber-500/30 rounded-xl px-3 py-2 transition-all"
                     >
                       "{prompt}"
@@ -476,6 +486,29 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
                           )}
                         </div>
                       )}
+
+                      {!isUser && (() => {
+                        const list = msg.memes && msg.memes.length > 0 ? msg.memes : msg.meme ? [msg.meme] : [];
+                        if (list.length === 0) return null;
+                        const activeIdx = Math.min(msg.activeMemeIndex || 0, list.length - 1);
+                        const activeMeme = list[activeIdx];
+                        return (
+                          <div className="pt-1">
+                            <MemeCard
+                              meme={activeMeme}
+                              totalCount={list.length}
+                              currentIndex={activeIdx}
+                              onNext={
+                                list.length > 1 && onCycleMessageMeme
+                                  ? () => onCycleMessageMeme(msg.id)
+                                  : undefined
+                              }
+                              onRoast={onRoastMeme}
+                              onReactVoice={onReactMemeVoice}
+                            />
+                          </div>
+                        );
+                      })()}
 
                       {cleanText && !isCurrentlyTyping && (
                         <div className="flex items-center justify-end gap-3 pt-1 border-t border-white/5 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity text-[10px]">
@@ -600,31 +633,43 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
                 <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[11px]">
                   <button
                     type="button"
-                    onClick={() => handleQuickImageAction("Analyze this image thoroughly and give me actionable advice.")}
-                    className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 shrink-0 transition-colors font-medium flex items-center gap-1"
+                    onClick={() =>
+                      handleQuickImageAction(
+                        "Read this meme carefully (only what is actually visible), explain the joke, and give a genuine funny reaction and roast!"
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/35 text-rose-100 shrink-0 transition-colors font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
                   >
-                    🔍 Analyze & Advise
+                    <Laugh size={13} />
+                    <span>React to Meme</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleQuickImageAction("Analyze this image thoroughly and give me actionable advice.")}
+                    className="px-2.5 py-1 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-200 shrink-0 transition-colors font-medium flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  >
+                    Analyze & Advise
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickImageAction("Review this design / layout. What are the flaws and how can I improve it?")}
-                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors"
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    🎨 UI/UX Review
+                    UI/UX Review
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickImageAction("Inspect this image for any errors, bugs, or inconsistencies.")}
-                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors"
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    🐛 Spot Errors
+                    Spot Errors
                   </button>
                   <button
                     type="button"
                     onClick={() => handleQuickImageAction("Extract all the visible text, formulas, or code from this image.")}
-                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors"
+                    className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-white/80 shrink-0 transition-colors whitespace-nowrap cursor-pointer"
                   >
-                    📝 Extract Text/Code
+                    Extract Text
                   </button>
                 </div>
               </motion.div>
@@ -670,18 +715,33 @@ export const CornerChatBox: React.FC<CornerChatBoxProps> = ({
                 className="flex-1 bg-transparent border-none outline-none text-white placeholder:text-white/35 text-xs sm:text-sm py-1"
               />
 
+              {/* Find Meme quick trigger button */}
+              <button
+                type="button"
+                onClick={() => {
+                  primeMobileAudioContext();
+                  const topic = inputText.trim();
+                  onSendMessage(topic ? `Find funny memes about ${topic} and react` : "Find trending relatable memes and react");
+                  setInputText("");
+                }}
+                className="p-1.5 rounded-lg text-rose-300 hover:text-rose-200 hover:bg-rose-500/15 transition-all cursor-pointer shrink-0"
+                title="Find a real web meme and react aloud"
+              >
+                <Laugh size={16} />
+              </button>
+
               <button
                 type="submit"
                 disabled={!inputText.trim() && !attachedImage}
-                className="p-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-30 disabled:hover:bg-amber-500 transition-all text-black font-semibold shadow-sm"
+                className="p-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-30 disabled:hover:bg-amber-500 transition-all text-black font-semibold shadow-sm cursor-pointer shrink-0"
                 title="Send Message"
               >
                 <Send size={14} />
               </button>
             </div>
             <div className="flex items-center justify-between px-1 text-[10px] text-white/30 font-mono">
-              <span>Press Enter to send • Ctrl+V to paste image</span>
-              <span>Vision & Analysis Enabled</span>
+              <span>Enter to send · Ctrl+V meme/image</span>
+              <span>Vision & Memes Ready</span>
             </div>
           </form>
         </motion.div>

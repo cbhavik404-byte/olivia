@@ -1,4 +1,5 @@
 import { KnowledgeUpdateLog, PersonalityKnowledgeEntry } from "../types";
+import { apiFetch } from "./accessService";
 
 export interface KnowledgeDomainMeta {
   personalityId: string;
@@ -15,7 +16,17 @@ export interface KnowledgeBundle {
 
 class KnowledgeClientService {
   private cache: Map<string, { fetchedAt: number; bundle: KnowledgeBundle }> = new Map();
+  private inflight: Map<string, Promise<KnowledgeBundle>> = new Map();
   private readonly CACHE_TTL_MS = 5 * 60 * 1000;
+
+  private emptyBundle(): KnowledgeBundle {
+    return {
+      entries: [],
+      knowledgeUpdates: [],
+      perspectiveProfile: [],
+      isDeceased: false,
+    };
+  }
 
   public async getKnowledgeBundle(personalityId: string, force: boolean = false): Promise<KnowledgeBundle> {
     const key = (personalityId || "default").toLowerCase();
@@ -24,38 +35,52 @@ class KnowledgeClientService {
       return cached.bundle;
     }
 
+    if (!force && this.inflight.has(key)) {
+      return this.inflight.get(key)!;
+    }
+
+    const reqPromise = (async () => {
+      try {
+        const res = await apiFetch(`/api/knowledge/${encodeURIComponent(key)}?limit=12`, {
+          signal: AbortSignal.timeout(1500),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const entries: PersonalityKnowledgeEntry[] = Array.isArray(data?.entries) ? data.entries : [];
+          const layers = data?.layers || {};
+          const knowledgeUpdates: PersonalityKnowledgeEntry[] = Array.isArray(layers.knowledgeUpdates)
+            ? layers.knowledgeUpdates
+            : entries.filter((e) => (e.layer || "knowledge_update") === "knowledge_update");
+          const perspectiveProfile: PersonalityKnowledgeEntry[] = Array.isArray(layers.perspectiveProfile)
+            ? layers.perspectiveProfile
+            : entries.filter((e) => e.layer === "perspective");
+
+          const bundle: KnowledgeBundle = {
+            entries,
+            knowledgeUpdates,
+            perspectiveProfile,
+            isDeceased: Boolean(data?.isDeceased),
+          };
+          this.cache.set(key, { fetchedAt: Date.now(), bundle });
+          return bundle;
+        }
+      } catch (_) {}
+
+      return cached?.bundle || this.emptyBundle();
+    })();
+
+    this.inflight.set(key, reqPromise);
     try {
-      const res = await fetch(`/api/knowledge/${encodeURIComponent(key)}?limit=12`, {
-        signal: AbortSignal.timeout(1800),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const entries: PersonalityKnowledgeEntry[] = Array.isArray(data?.entries) ? data.entries : [];
-        const layers = data?.layers || {};
-        const knowledgeUpdates: PersonalityKnowledgeEntry[] = Array.isArray(layers.knowledgeUpdates)
-          ? layers.knowledgeUpdates
-          : entries.filter((e) => (e.layer || "knowledge_update") === "knowledge_update");
-        const perspectiveProfile: PersonalityKnowledgeEntry[] = Array.isArray(layers.perspectiveProfile)
-          ? layers.perspectiveProfile
-          : entries.filter((e) => e.layer === "perspective");
+      return await reqPromise;
+    } finally {
+      this.inflight.delete(key);
+    }
+  }
 
-        const bundle: KnowledgeBundle = {
-          entries,
-          knowledgeUpdates,
-          perspectiveProfile,
-          isDeceased: Boolean(data?.isDeceased),
-        };
-        this.cache.set(key, { fetchedAt: Date.now(), bundle });
-        return bundle;
-      }
-    } catch (_) {}
-
-    return cached?.bundle || {
-      entries: [],
-      knowledgeUpdates: [],
-      perspectiveProfile: [],
-      isDeceased: false,
-    };
+  public preload(personalityId: string = "default"): void {
+    const key = (personalityId || "default").toLowerCase();
+    void this.getKnowledgeBundle(key).catch(() => {});
+    void this.getKnowledgeBundle("meme_culture").catch(() => {});
   }
 
   public async getKnowledge(personalityId: string, force: boolean = false): Promise<PersonalityKnowledgeEntry[]> {
@@ -65,10 +90,38 @@ class KnowledgeClientService {
 
   public async buildIsolatedKnowledgePrompt(personalityId: string): Promise<string> {
     const key = (personalityId || "default").toLowerCase();
-    const [personaBundle, memeBundle] = await Promise.all([
-      this.getKnowledgeBundle(key),
-      this.getKnowledgeBundle("meme_culture"),
-    ]);
+    const now = Date.now();
+    const personaCached = this.cache.get(key);
+    const memeCached = this.cache.get("meme_culture");
+
+    const personaFresh = personaCached && now - personaCached.fetchedAt < this.CACHE_TTL_MS;
+    const memeFresh = memeCached && now - memeCached.fetchedAt < this.CACHE_TTL_MS;
+
+    let personaBundle: KnowledgeBundle;
+    let memeBundle: KnowledgeBundle;
+
+    if (personaFresh && memeFresh) {
+      personaBundle = personaCached.bundle;
+      memeBundle = memeCached.bundle;
+    } else {
+      // Trigger/reuse background fetches, but never block hot-path chat/Live startup beyond 150ms
+      const personaPromise = personaFresh ? Promise.resolve(personaCached.bundle) : this.getKnowledgeBundle(key);
+      const memePromise = memeFresh ? Promise.resolve(memeCached.bundle) : this.getKnowledgeBundle("meme_culture");
+
+      const budgetFallback = new Promise<[KnowledgeBundle, KnowledgeBundle]>((resolve) =>
+        setTimeout(() => {
+          resolve([
+            personaCached?.bundle || this.emptyBundle(),
+            memeCached?.bundle || this.emptyBundle(),
+          ]);
+        }, 150)
+      );
+
+      [personaBundle, memeBundle] = await Promise.race([
+        Promise.all([personaPromise, memePromise]),
+        budgetFallback,
+      ]);
+    }
 
     const verifiedUpdates = personaBundle.knowledgeUpdates.filter((e) => e.verificationStatus !== "FALSE").slice(0, 4);
     const verifiedPerspectives = personaBundle.perspectiveProfile.filter((e) => e.verificationStatus !== "FALSE").slice(0, 2);
@@ -114,7 +167,7 @@ class KnowledgeClientService {
 
   public async listDomains(): Promise<KnowledgeDomainMeta[]> {
     try {
-      const res = await fetch("/api/knowledge/domains", { signal: AbortSignal.timeout(2500) });
+      const res = await apiFetch("/api/knowledge/domains", { signal: AbortSignal.timeout(2500) });
       if (res.ok) {
         const data = await res.json();
         return Array.isArray(data?.domains) ? data.domains : [];
@@ -125,7 +178,7 @@ class KnowledgeClientService {
 
   public async listLogs(limit: number = 25): Promise<KnowledgeUpdateLog[]> {
     try {
-      const res = await fetch(`/api/knowledge-logs?limit=${limit}`, { signal: AbortSignal.timeout(2500) });
+      const res = await apiFetch(`/api/knowledge-logs?limit=${limit}`, { signal: AbortSignal.timeout(2500) });
       if (res.ok) {
         const data = await res.json();
         return Array.isArray(data?.logs) ? data.logs : [];
@@ -135,7 +188,7 @@ class KnowledgeClientService {
   }
 
   public async refreshNow(personalityId: string): Promise<{ status: string; message: string; itemsAdded?: number; itemsUpdated?: number }> {
-    const res = await fetch("/api/knowledge/refresh", {
+    const res = await apiFetch("/api/knowledge/refresh", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ personalityId }),

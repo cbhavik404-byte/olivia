@@ -20,15 +20,30 @@ const EXPLICIT_SAVE_PATTERNS = [
   /^save to memory[:\s]/i,
 ];
 
+const QUESTION_OR_CHAT_START =
+  /^(?:what|why|how|when|where|who|which|can you|could you|will you|would you|do you|did you|are you|is there|tell me|explain|laugh|sing|meow|kya|kyu|kyun|kaise|kahan|kaun|batao|suno)\b/i;
+
+const DURABLE_DECLARATION_PATTERNS = [
+  /\b(?:my|our)\s+(?:new\s+|main\s+|current\s+)?(?:project|app|website|startup|saas|agent|company|channel|stack|goal|aim|target|dream|birthday|exam|interview)\s+(?:is|name|called|focuses|uses|will)\b/i,
+  /\b(?:i am|i'm|we are|we're)\s+(?:building|creating|developing|launching|working on|preparing for|studying for)\b/i,
+  /\b(?:i|we)\s+(?:built|launched|completed|finished|shipped|decided to use)\b/i,
+  /\b(?:i\s+(?:always|strictly)\s+prefer|my\s+preference\s+is|always\s+use|never\s+use)\b/i,
+  /\b(?:maine|humne)\s+[\w\s]{2,25}\s+(?:banaya|shuru kiya|complete kiya)\b/i,
+  /\b(?:mera|hamara)\s+(?:project|app|goal|target|interview)\b/i,
+];
+
 export class MemoryExtractionEngine {
   private isProcessing = false;
+  private lastAutoSavedAt = 0;
+  private readonly AUTO_SAVE_COOLDOWN_MS = 60 * 1000;
+  private readonly MAX_AUTO_MEMORIES_CAP = 80;
 
   /**
-   * Fast rule-based pre-filter to determine if a message is worth analyzing.
-   * Avoids unnecessary API costs and latency for casual greetings or one-off questions.
+   * Strict rule-based pre-filter: ONLY truly durable projects, milestones, core preferences,
+   * or explicit "remember this" commands pass into extraction.
    */
   public isWorthAnalyzing(text: string): boolean {
-    if (!text || text.trim().length < 6) return false;
+    if (!text || text.trim().length < 12) return false;
     const clean = text.trim();
 
     // Explicit save request is ALWAYS worth analyzing
@@ -41,38 +56,37 @@ export class MemoryExtractionEngine {
       return false;
     }
 
-    // Keywords signaling high-value memory potential
-    const highValueSignals = [
-      "i want to",
-      "i plan to",
-      "i am building",
-      "i'm building",
-      "my project",
-      "my goal",
-      "my name",
-      "i prefer",
-      "i like",
-      "i don't like",
-      "i dislike",
-      "always use",
-      "never use",
-      "i completed",
-      "i finished",
-      "we launched",
-      "i work as",
-      "my channel",
-      "my company",
-      "my stack",
-      "remember",
-      "important",
-    ];
+    // Skip questions, commands, and casual conversational prompts
+    if (clean.endsWith("?") || QUESTION_OR_CHAT_START.test(clean)) {
+      return false;
+    }
 
-    const lower = clean.toLowerCase();
-    return highValueSignals.some((sig) => lower.includes(sig)) || clean.length > 50;
+    // Require clear first-person durable declaration (no generic catch-all length threshold)
+    return DURABLE_DECLARATION_PATTERNS.some((pattern) => pattern.test(clean));
+  }
+
+  private hasHighOverlap(a: string, b: string): boolean {
+    const normalize = (s: string) =>
+      new Set(
+        s
+          .toLowerCase()
+          .replace(/[^a-z0-9\u0900-\u097F\s]/g, " ")
+          .split(/\s+/)
+          .filter((w) => w.length > 2)
+      );
+    const setA = normalize(a);
+    const setB = normalize(b);
+    if (setA.size === 0 || setB.size === 0) return false;
+    let shared = 0;
+    for (const token of setA) {
+      if (setB.has(token)) shared++;
+    }
+    const union = setA.size + setB.size - shared;
+    return union > 0 && shared / union >= 0.55;
   }
 
   /**
-   * Extracts meaningful memories from conversation turn and persists them if appropriate.
+   * Extracts ONLY genuinely important, durable memories from a conversation turn.
    */
   public async analyzeTurn(
     userMessage: string,
@@ -89,8 +103,13 @@ export class MemoryExtractionEngine {
       return null;
     }
 
-    if (!isExplicit && !this.isWorthAnalyzing(userMessage)) {
-      return null;
+    if (!isExplicit) {
+      if (Date.now() - this.lastAutoSavedAt < this.AUTO_SAVE_COOLDOWN_MS) {
+        return null;
+      }
+      if (!this.isWorthAnalyzing(userMessage)) {
+        return null;
+      }
     }
 
     this.isProcessing = true;
@@ -98,39 +117,31 @@ export class MemoryExtractionEngine {
     try {
       const client = getGeminiClient();
       if (!client) {
-        // Fallback for explicit save if API client is not configured
         if (isExplicit) {
           return await this.saveDirectExplicitMemory(userMessage);
         }
         return null;
       }
 
-      // Fetch existing memories for duplicate check & update matching
       const existingMemories = await nexaMemoryStorage.getAll();
+      const autoCount = existingMemories.filter((m) => m.source === "Automatic").length;
       const existingSummary = existingMemories
-        .slice(0, 40)
-        .map((m) => `[ID: ${m.id}] [${m.category}] ${m.title}: ${m.content.slice(0, 100)} (Status: ${m.status})`)
+        .slice(0, 30)
+        .map((m) => `[ID: ${m.id}] [${m.category}] ${m.title}: ${m.content.slice(0, 80)} (${m.status})`)
         .join("\n");
 
-      const systemPrompt = `You are NEXA's Senior AI Memory Architect.
-Your task is to analyze the conversation turn and decide if there is high-value, durable information worth storing into Bhavik's long-term memory.
+      const systemPrompt = `You are NEXA's Strict Long-Term Memory Gatekeeper.
+Your DEFAULT action is "SKIP". Almost all messages do NOT belong in permanent storage.
+ONLY save or update a memory if the turn contains an EXTREMELY IMPORTANT, durable long-term fact that Bhavik will still need months from now:
+1. Active or completed projects, apps, startups, launches, and major technical milestones.
+2. Core identity, education, interview/career targets, or permanent workflow/tech-stack preferences.
+3. Explicit user requests ("remember this", "save this in memory").
 
-ALLOWED CATEGORIES:
-1. Identity: Stable user identity (name, role, skills, confirmed life goals).
-2. Preferences: Communication style, workflow preferences, coding preferences, likes/dislikes.
-3. Life: Education, career context, major personal plans outside immediate chat.
-4. Active: Current projects being built, tasks in progress, unresolved problems, pending decisions (Status: Active | Planned | Completed | Archived).
-5. Relationships: Key collaborators, partners (avoid gossip/private third-party info).
-6. Milestones: Significant achievements, launches, completed projects with dates.
-7. Behaviors: Confirmed recurring working habits and learning patterns.
-
-RULES:
-- HIGH-VALUE MEMORIES: User's active projects, goals, explicitly requested memories ("remember this"), recurring preferences, project completions.
-- LOW-VALUE (SKIP): Greetings, temporary chat chatter, one-off facts, guesses about personality, temporary symptoms/headaches.
-- DUPLICATE DETECTION: Check EXISTING MEMORIES below. If the fact is already stored, return "action": "SKIP".
-- UPDATING: If user updates an existing project (e.g. "I completed my AI agent" or adds requirements), return "action": "UPDATE" with existingMemoryId.
-- NEVER invent deadlines, technologies, or features that the user did not state.
-- RETURN STRICT JSON format.
+STRICTLY SKIP (return "action": "SKIP"):
+- Normal conversations, banter, flirting, emotional venting, jokes, greetings, or temporary feelings.
+- Questions, commands ("open YouTube", "draft an email", "tell me"), or transient tasks.
+- Anything vague, trivial, or already covered by EXISTING MEMORIES below (if updating an existing project, use "UPDATE" with existingMemoryId instead of creating a duplicate!).
+- NEVER invent facts or save speculation.
 
 EXISTING MEMORIES:
 ${existingSummary || "(No prior memories stored)"}`;
@@ -152,13 +163,13 @@ Extract memory decision:
 }`;
 
       const response = await client.models.generateContent({
-        model: GEMINI_MODELS.TEXT_FALLBACK,
+        model: GEMINI_MODELS.TEXT_FAST,
         contents: [
           { role: "user", parts: [{ text: `${systemPrompt}\n\n${userPrompt}` }] }
         ],
         config: {
           responseMimeType: "application/json",
-          temperature: 0.1,
+          maxOutputTokens: 450,
         },
       });
 
@@ -177,6 +188,12 @@ Extract memory decision:
         return null;
       }
 
+      // Require high confidence for non-explicit background saves so casual chatter never pollutes storage
+      const confidence = typeof result.confidence === "number" ? result.confidence : 0.7;
+      if (!isExplicit && confidence < 0.85) {
+        return null;
+      }
+
       // Handle UPDATE action
       if (result.action === "UPDATE" && result.existingMemoryId) {
         const existing = await nexaMemoryStorage.getById(result.existingMemoryId);
@@ -188,6 +205,7 @@ Extract memory decision:
             tags: Array.from(new Set([...(existing.tags || []), ...(result.tags || [])])),
             verificationStatus: isExplicit ? "UserVerified" : existing.verificationStatus,
           });
+          if (!isExplicit) this.lastAutoSavedAt = Date.now();
 
           if (settings.notifyOnAutoSave && typeof window !== "undefined") {
             window.dispatchEvent(
@@ -206,11 +224,18 @@ Extract memory decision:
 
       // Handle SAVE action
       if (result.action === "SAVE" && result.title && result.content && result.category) {
-        // Double check duplicate title/content locally
+        // Prevent automatic vault bloat past soft cap
+        if (!isExplicit && autoCount >= this.MAX_AUTO_MEMORIES_CAP) {
+          return null;
+        }
+
+        // Strict local duplicate + fuzzy token overlap check
+        const candidateText = `${result.title} ${result.content}`;
         const isDuplicate = existingMemories.some(
           (m) =>
             m.title.toLowerCase() === result.title!.toLowerCase() ||
-            m.content.toLowerCase().includes(result.content!.toLowerCase())
+            m.content.toLowerCase().includes(result.content!.toLowerCase()) ||
+            this.hasHighOverlap(`${m.title} ${m.content}`, candidateText)
         );
         if (isDuplicate) return null;
 
@@ -224,7 +249,7 @@ Extract memory decision:
           source: isExplicit ? "Manual" : "Automatic",
           status: (result.status as MemoryStatus) || "Active",
           verificationStatus: isExplicit ? "UserVerified" : "AIExtracted",
-          confidence: typeof result.confidence === "number" ? result.confidence : (isExplicit ? 1.0 : 0.88),
+          confidence,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           lastRecalledAt: null,
@@ -234,6 +259,7 @@ Extract memory decision:
         };
 
         const saved = await nexaMemoryStorage.save(newMemory);
+        if (!isExplicit) this.lastAutoSavedAt = Date.now();
 
         if (settings.notifyOnAutoSave && typeof window !== "undefined") {
           window.dispatchEvent(
@@ -250,7 +276,14 @@ Extract memory decision:
         return saved;
       }
     } catch (err) {
-      console.error("[MemoryExtractionEngine] Error analyzing turn:", err);
+      console.warn("[MemoryExtractionEngine] Skipping background turn analysis:", err);
+      if (isExplicit) {
+        try {
+          return await this.saveDirectExplicitMemory(userMessage);
+        } catch {
+          return null;
+        }
+      }
     } finally {
       this.isProcessing = false;
     }

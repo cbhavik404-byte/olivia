@@ -1,34 +1,30 @@
-import React, { useState, useEffect, useRef, useCallback } from "react";
-import { motion, AnimatePresence } from "motion/react";
-import JSZip from "jszip";
+import React, { useEffect, useState } from "react";
 import {
-  X,
+  Film,
   Upload,
   Trash2,
-  Eye,
-  Brain,
-  MessageSquare,
-  Heart,
-  Check,
-  Film,
-  Download,
-  Cpu,
-  Sparkles,
+  X,
   Loader2,
-  RotateCcw,
+  CheckCircle2,
+  Sparkles,
+  Download,
+  FolderUp,
+  Info,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
-  VideoSlot,
   AvatarCharacterId,
-  ALL_VIDEO_SLOTS,
-  AVATAR_CHARACTER_CONFIGS,
-  getCharacterConfig,
-  getActiveAvatarCharacter,
-  setActiveAvatarCharacter,
-  getAllMatrixCustomVideos,
-  saveCharacterVideo,
-  removeCharacterVideo,
-  resetCharacterVideos,
+  CustomVideoEntry,
+  VIDEO_SLOTS,
+  VideoSlot,
+  deleteCustomVideo,
+  exportMediaPack,
+  fetchCustomVideos,
+  getActiveCharacter,
+  importMediaPack,
+  isImageMedia,
+  setActiveCharacter,
+  uploadCustomVideo,
 } from "../services/customVideoService";
 
 interface CustomVideoManagerModalProps {
@@ -36,654 +32,294 @@ interface CustomVideoManagerModalProps {
   onClose: () => void;
 }
 
-interface SlotInfo {
-  slot: VideoSlot;
-  title: string;
-  role: string;
-  description: string;
-  icon: typeof Eye;
-}
-
-const SLOTS: SlotInfo[] = [
-  {
-    slot: "looking",
-    title: "Continuous Looking",
-    role: "Idle & Listening",
-    description:
-      "Plays automatically when opening the app, while in idle state, and during quiet listening.",
-    icon: Eye,
-  },
-  {
-    slot: "talking",
-    title: "Talking & Lip-Sync",
-    role: "Speaking & Singing",
-    description:
-      "Plays whenever Nexa is talking, answering questions, explaining concepts, or singing.",
-    icon: MessageSquare,
-  },
-  {
-    slot: "thinking",
-    title: "Thinking & Processing",
-    role: "Internet Search & Reasoning",
-    description:
-      "Plays when Nexa is searching the live internet or processing complex prompts.",
-    icon: Brain,
-  },
-  {
-    slot: "kiss",
-    title: "Kiss & Affection",
-    role: "Full Affection Clip",
-    description:
-      "Plays full animation whenever you ask for affection or a sweet flying kiss.",
-    icon: Heart,
-  },
+const CHARACTERS: Array<{ id: AvatarCharacterId; label: string; desc: string }> = [
+  { id: "realistic", label: "Realistic", desc: "Primary Realistic Companion (Default on open)" },
+  { id: "purple", label: "Purple Vibe", desc: "Bundled purple animated set" },
+  { id: "pink", label: "Pink Anime", desc: "Expressive pink stylized character set" },
 ];
 
-type MatrixBlobMap = Record<AvatarCharacterId, Record<VideoSlot, Blob | null>>;
-type MatrixUrlMap = Record<AvatarCharacterId, Record<VideoSlot, string | null>>;
+export default function CustomVideoManagerModal({ isOpen, onClose }: CustomVideoManagerModalProps) {
+  const [selectedChar, setSelectedChar] = useState<AvatarCharacterId>(() => getActiveCharacter());
+  const [videos, setVideos] = useState<CustomVideoEntry[]>([]);
+  const [uploadingSlot, setUploadingSlot] = useState<VideoSlot | null>(null);
+  const [isPackBusy, setIsPackBusy] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-function emptyMatrixUrls(): MatrixUrlMap {
-  return {
-    purple: { looking: null, talking: null, thinking: null, kiss: null },
-    pink: { looking: null, talking: null, thinking: null, kiss: null },
-    realistic: { looking: null, talking: null, thinking: null, kiss: null },
+  const loadAll = async () => {
+    const list = await fetchCustomVideos();
+    setVideos(list);
   };
-}
-
-function emptyMatrixBlobs(): MatrixBlobMap {
-  return {
-    purple: { looking: null, talking: null, thinking: null, kiss: null },
-    pink: { looking: null, talking: null, thinking: null, kiss: null },
-    realistic: { looking: null, talking: null, thinking: null, kiss: null },
-  };
-}
-
-export default function CustomVideoManagerModal({
-  isOpen,
-  onClose,
-}: CustomVideoManagerModalProps) {
-  const [activeCharacter, setActiveCharacter] = useState<AvatarCharacterId>(() =>
-    getActiveAvatarCharacter()
-  );
-  const [selectedCharacter, setSelectedCharacter] = useState<AvatarCharacterId>(() =>
-    getActiveAvatarCharacter()
-  );
-  const [matrixBlobs, setMatrixBlobs] = useState<MatrixBlobMap>(emptyMatrixBlobs);
-  const [matrixUrls, setMatrixUrls] = useState<MatrixUrlMap>(emptyMatrixUrls);
-  const [uploadingSlot, setUploadingSlot] = useState<string | null>(null);
-  const [downloadingZip, setDownloadingZip] = useState<"all" | AvatarCharacterId | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-
-  const createdUrlsRef = useRef<string[]>([]);
-  const fileInputRefs = useRef<Record<VideoSlot, HTMLInputElement | null>>({
-    looking: null,
-    thinking: null,
-    talking: null,
-    kiss: null,
-  });
-
-  const showToast = useCallback((msg: string) => {
-    setStatusMessage(msg);
-    window.setTimeout(() => {
-      setStatusMessage((prev) => (prev === msg ? null : prev));
-    }, 3200);
-  }, []);
-
-  const loadMatrix = useCallback(async () => {
-    const blobs = await getAllMatrixCustomVideos();
-
-    createdUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
-    createdUrlsRef.current = [];
-
-    const nextUrls = emptyMatrixUrls();
-    (["purple", "pink", "realistic"] as AvatarCharacterId[]).forEach((charId) => {
-      ALL_VIDEO_SLOTS.forEach((slot) => {
-        const blob = blobs[charId][slot];
-        if (blob) {
-          const url = URL.createObjectURL(blob);
-          createdUrlsRef.current.push(url);
-          nextUrls[charId][slot] = url;
-        }
-      });
-    });
-
-    setMatrixBlobs(blobs);
-    setMatrixUrls(nextUrls);
-    setActiveCharacter(getActiveAvatarCharacter());
-  }, []);
 
   useEffect(() => {
     if (isOpen) {
-      const current = getActiveAvatarCharacter();
-      setActiveCharacter(current);
-      setSelectedCharacter(current);
-      loadMatrix();
+      setSelectedChar(getActiveCharacter());
+      void loadAll();
     }
-    return () => {
-      if (!isOpen) return;
-      createdUrlsRef.current.forEach((u) => URL.revokeObjectURL(u));
-      createdUrlsRef.current = [];
-    };
-  }, [isOpen, loadMatrix]);
+  }, [isOpen]);
 
-  if (!isOpen) return null;
-
-  const selectedConfig = getCharacterConfig(selectedCharacter);
-  const activeConfig = getCharacterConfig(activeCharacter);
-
-  const handleSelectAndActivateCharacter = (charId: AvatarCharacterId) => {
-    setSelectedCharacter(charId);
-    setActiveAvatarCharacter(charId);
-    setActiveCharacter(charId);
-    const cfg = getCharacterConfig(charId);
-    showToast(`Switched active screen avatar to ${cfg.name}`);
+  const handleSelectCharacter = (id: AvatarCharacterId) => {
+    setSelectedChar(id);
+    setActiveCharacter(id);
+    setStatusMsg(`Switched active avatar character to "${id.toUpperCase()}".`);
   };
 
-  const handleFileUpload = async (slot: VideoSlot, file: File) => {
+  const handleFileUpload = async (slot: VideoSlot, file?: File | null) => {
     if (!file) return;
-    const key = `${selectedCharacter}:${slot}`;
-    setUploadingSlot(key);
+    setUploadingSlot(slot);
+    setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      await saveCharacterVideo(selectedCharacter, slot, file);
-      await loadMatrix();
-      // Activate this character automatically when user uploads a new video into it
-      if (activeCharacter !== selectedCharacter) {
-        setActiveAvatarCharacter(selectedCharacter);
-        setActiveCharacter(selectedCharacter);
-      }
-      showToast(`Uploaded ${slot} video for ${selectedConfig.name}!`);
-    } catch (e) {
-      console.error("Failed to save character video:", e);
-      showToast("Upload failed. Please check file format (.mp4, .webm, .mov).");
+      const saved = await uploadCustomVideo(selectedChar, slot, file);
+      await loadAll();
+      setStatusMsg(
+        `Saved ${slot} ${saved.mediaType === "image" ? "photo" : "video"} for ${selectedChar} (synced to server & browser backup).`
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Failed to upload custom media.");
     } finally {
       setUploadingSlot(null);
     }
   };
 
-  const handleRemoveSlot = async (slot: VideoSlot) => {
-    await removeCharacterVideo(selectedCharacter, slot);
-    await loadMatrix();
-    const hasStock = Boolean(selectedConfig.stockAssets[slot]);
-    showToast(
-      hasStock
-        ? `Removed custom ${slot} video. Stock Asset restored.`
-        : `Removed ${slot} video from ${selectedConfig.name}.`
-    );
+  const handleDeleteSlot = async (slot: VideoSlot) => {
+    setErrorMsg(null);
+    await deleteCustomVideo(selectedChar, slot);
+    await loadAll();
+    setStatusMsg(`Reset ${slot} slot for ${selectedChar} to default.`);
   };
 
-  const handleResetCharacter = async (charId: AvatarCharacterId) => {
-    await resetCharacterVideos(charId);
-    await loadMatrix();
-    const cfg = getCharacterConfig(charId);
-    showToast(
-      charId === "purple"
-        ? `Reset ${cfg.shortLabel} back to Stock Assets.`
-        : `Cleared all custom videos for ${cfg.shortLabel}.`
-    );
-  };
-
-  const resolveSlotDisplay = (charId: AvatarCharacterId, slot: VideoSlot) => {
-    const customUrl = matrixUrls[charId][slot];
-    const cfg = getCharacterConfig(charId);
-    const stockUrl = cfg.stockAssets[slot] || null;
-    if (customUrl) {
-      return { url: customUrl, isCustom: true, isStock: false };
-    }
-    if (stockUrl) {
-      return { url: stockUrl, isCustom: false, isStock: true };
-    }
-    return { url: null, isCustom: false, isStock: false };
-  };
-
-  const getCustomCount = (charId: AvatarCharacterId) =>
-    ALL_VIDEO_SLOTS.filter((s) => Boolean(matrixBlobs[charId][s])).length;
-
-  const getFilledCount = (charId: AvatarCharacterId) =>
-    ALL_VIDEO_SLOTS.filter((s) => Boolean(resolveSlotDisplay(charId, s).url)).length;
-
-  const handleDownloadSingleSlot = async (charId: AvatarCharacterId, slot: VideoSlot) => {
-    const blob = matrixBlobs[charId][slot];
-    const cfg = getCharacterConfig(charId);
-    const filename = `${charId}-${slot}.mp4`;
-
-    if (blob) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast(`Downloading ${filename}`);
-      return;
-    }
-
-    const stockUrl = cfg.stockAssets[slot];
-    if (stockUrl) {
-      const a = document.createElement("a");
-      a.href = stockUrl;
-      a.download = filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      showToast(`Downloading stock ${filename}`);
-    }
-  };
-
-  const handleDownloadPack = async (charId: AvatarCharacterId) => {
-    const cfg = getCharacterConfig(charId);
-    if (getFilledCount(charId) === 0) {
-      showToast(`No videos available in ${cfg.name} yet.`);
-      return;
-    }
-
-    setDownloadingZip(charId);
+  const handleExportPack = async () => {
+    setIsPackBusy(true);
+    setErrorMsg(null);
     try {
-      const zip = new JSZip();
-      for (const slot of ALL_VIDEO_SLOTS) {
-        const customBlob = matrixBlobs[charId][slot];
-        if (customBlob) {
-          zip.file(`${charId}-${slot}.mp4`, customBlob);
-        } else if (cfg.stockAssets[slot]) {
-          const resp = await fetch(cfg.stockAssets[slot]!);
-          if (resp.ok) {
-            const arr = await resp.arrayBuffer();
-            zip.file(`${charId}-${slot}-stock.mp4`, arr);
-          }
-        }
-      }
-      const content = await zip.generateAsync({ type: "blob" });
-      const url = URL.createObjectURL(content);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = `nexa-${charId}-avatar-pack.zip`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast(`Downloaded ${cfg.shortLabel} Pack!`);
-    } catch (e) {
-      console.error("Failed to download character pack:", e);
-      showToast("Failed to package videos.");
+      const count = await exportMediaPack();
+      setStatusMsg(
+        count > 0
+          ? `Exported ${count} custom photo/video assets into your backup .json file!`
+          : "No custom uploaded photos/videos found yet to export."
+      );
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Export failed.");
     } finally {
-      setDownloadingZip(null);
+      setIsPackBusy(false);
     }
   };
 
-  const handleDownloadAllMatrix = async () => {
-    setDownloadingZip("all");
+  const handleImportPack = async (file?: File | null) => {
+    if (!file) return;
+    setIsPackBusy(true);
+    setErrorMsg(null);
+    setStatusMsg(null);
     try {
-      const zip = new JSZip();
-      for (const char of AVATAR_CHARACTER_CONFIGS) {
-        const folder = zip.folder(char.id);
-        if (!folder) continue;
-        for (const slot of ALL_VIDEO_SLOTS) {
-          const customBlob = matrixBlobs[char.id][slot];
-          if (customBlob) {
-            folder.file(`${slot}.mp4`, customBlob);
-          } else if (char.stockAssets[slot]) {
-            const resp = await fetch(char.stockAssets[slot]!);
-            if (resp.ok) {
-              const arr = await resp.arrayBuffer();
-              folder.file(`${slot}-stock.mp4`, arr);
-            }
-          }
-        }
-      }
-      const content = await zip.generateAsync({ type: "blob" });
-      const url = URL.createObjectURL(content);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = "nexa-12-video-avatar-matrix.zip";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      showToast("Downloaded all available 12-Matrix videos!");
-    } catch (e) {
-      console.error("Failed to download full matrix:", e);
-      showToast("Failed to create matrix archive.");
+      const count = await importMediaPack(file);
+      await loadAll();
+      setStatusMsg(`Restored ${count} photo/video slots cleanly from backup pack!`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || "Could not read backup pack JSON.");
     } finally {
-      setDownloadingZip(null);
+      setIsPackBusy(false);
     }
   };
 
-  const selectedCustomCount = getCustomCount(selectedCharacter);
-  const selectedFilledCount = getFilledCount(selectedCharacter);
+  if (!isOpen) return null;
 
-  const getCharacterHeartColor = (charId: AvatarCharacterId) => {
-    if (charId === "purple") return "text-purple-400 fill-purple-400";
-    if (charId === "pink") return "text-pink-400 fill-pink-400";
-    return "text-amber-300";
-  };
+  const hasAnyRealisticOrPink = videos.some(
+    (v) => v.characterId === "realistic" || v.characterId === "pink"
+  );
 
   return (
-    <AnimatePresence>
-      <div className="fixed inset-0 z-[100] flex items-center justify-center p-3 sm:p-6 bg-black/80 backdrop-blur-xl select-none">
-        <motion.div
-          initial={{ opacity: 0, scale: 0.96, y: 12 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.96, y: 12 }}
-          transition={{ duration: 0.18 }}
-          className="relative w-full max-w-5xl max-h-[92vh] flex flex-col rounded-3xl bg-[#09090d] border border-purple-500/30 shadow-[0_0_90px_rgba(147,51,234,0.22)] overflow-hidden"
-        >
-          {/* Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-7 py-4 border-b border-white/10 bg-gradient-to-r from-purple-950/35 via-[#0b0b11] to-rose-950/20">
-            <div className="flex items-center gap-3.5 min-w-0">
-              <div className="p-2.5 rounded-2xl bg-purple-500/20 border border-purple-400/40 text-purple-300 shadow-[0_0_18px_rgba(168,85,247,0.35)] shrink-0">
-                <Film size={20} />
-              </div>
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <h2 className="text-base sm:text-xl font-bold tracking-tight text-white">
-                    12-Video Multi-Character Avatar Matrix
-                  </h2>
-                  <span className="px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[11px] font-mono whitespace-nowrap">
-                    3 Characters × 4 Actions = 12 Slots
-                  </span>
-                </div>
-                <p className="text-xs text-neutral-400 mt-0.5">
-                  Switch effortlessly between Olivia Purple, Pink Hair, and Realistic AI with one click
-                </p>
-              </div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-md p-4 pointer-events-auto">
+      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-3xl bg-[#090d16] border border-amber-500/30 shadow-[0_0_60px_rgba(245,158,11,0.2)] overflow-hidden text-white">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-white/10 bg-[#0d1424]">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-300">
+              <Film size={20} />
             </div>
-
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={handleDownloadAllMatrix}
-                disabled={downloadingZip !== null}
-                className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap"
-              >
-                {downloadingZip === "all" ? (
-                  <Loader2 size={14} className="animate-spin" />
-                ) : (
-                  <Download size={14} />
-                )}
-                <span>Download All Matrix Videos</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="p-2 rounded-full bg-white/5 hover:bg-white/15 text-neutral-400 hover:text-white transition-colors border border-white/10 cursor-pointer"
-                aria-label="Close Video Matrix"
-              >
-                <X size={18} />
-              </button>
+            <div>
+              <h2 className="text-base font-bold tracking-wide">Avatar Photo &amp; Video Matrix</h2>
+              <p className="text-[11px] font-mono text-white/55">
+                Upload Photos (JPG/PNG/WebP) or Videos (MP4/WebM) for Looking, Thinking, Talking, Kiss, Crying &amp; Angry
+              </p>
             </div>
           </div>
 
-          {/* System Load Engine Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-3 px-5 sm:px-7 py-2.5 border-b border-white/10 bg-[#0d1118]/90 text-xs">
-            <div className="flex items-center gap-2.5 text-emerald-400 font-mono text-[11px] sm:text-xs">
-              <Cpu size={15} className="shrink-0 text-emerald-400" />
-              <span>
-                System Load Engine: Zero GPU overhead. Only 1 video decodes at 60 FPS at any time. All 12 files are cached instantly in local IndexedDB.
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0 ml-auto">
-              <span className="text-[11px] font-mono text-neutral-400">Active on screen:</span>
-              <span className="px-3 py-1 rounded-full bg-purple-600/25 border border-purple-400/50 text-purple-200 text-[10px] font-mono font-bold tracking-wider uppercase whitespace-nowrap">
-                {activeConfig.screenBadge}
-              </span>
-            </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isPackBusy}
+              onClick={handleExportPack}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium cursor-pointer disabled:opacity-50"
+              title="Download all custom photos and videos as a permanent .json backup pack"
+            >
+              <Download size={13} />
+              <span>Export Pack</span>
+            </button>
+            <label className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-medium cursor-pointer">
+              <FolderUp size={13} />
+              <span>Import Pack</span>
+              <input
+                type="file"
+                accept=".json,application/json"
+                className="hidden"
+                disabled={isPackBusy}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  void handleImportPack(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <button
+              onClick={onClose}
+              className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-white/60 hover:text-white cursor-pointer"
+            >
+              <X size={18} />
+            </button>
           </div>
+        </div>
 
-          {/* Toast Notification */}
-          <AnimatePresence>
-            {statusMessage && (
-              <motion.div
-                initial={{ opacity: 0, y: -8 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: -8 }}
-                className="mx-5 sm:mx-7 mt-3 p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 text-emerald-200 text-xs flex items-center gap-2"
-              >
-                <Check size={14} className="text-emerald-400 shrink-0" />
-                <span>{statusMessage}</span>
-              </motion.div>
-            )}
-          </AnimatePresence>
-
-          {/* Main Scrollable Matrix Content */}
-          <div className="flex-1 overflow-y-auto px-5 sm:px-7 py-4 space-y-4">
-            {/* Character Switcher Pills */}
-            <div className="flex flex-wrap items-center gap-3">
-              {AVATAR_CHARACTER_CONFIGS.map((char) => {
-                const isSelected = selectedCharacter === char.id;
-                const isActiveOnScreen = activeCharacter === char.id;
-                const customCnt = getCustomCount(char.id);
-                const filledCnt = getFilledCount(char.id);
-
-                return (
-                  <button
-                    key={char.id}
-                    type="button"
-                    onClick={() => handleSelectAndActivateCharacter(char.id)}
-                    className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl border text-xs font-semibold transition-all cursor-pointer ${
-                      isSelected
-                        ? "bg-purple-600/20 border-purple-400 text-white shadow-[0_0_25px_rgba(168,85,247,0.3)]"
-                        : "bg-white/[0.03] border-white/10 text-neutral-300 hover:bg-white/[0.07] hover:border-white/25"
-                    }`}
-                  >
-                    {char.id === "realistic" ? (
-                      <Sparkles size={15} className={getCharacterHeartColor(char.id)} />
-                    ) : (
-                      <Heart size={15} className={getCharacterHeartColor(char.id)} />
-                    )}
-                    <span className="whitespace-nowrap">{char.name}</span>
-
-                    {isActiveOnScreen && (
-                      <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono font-bold tracking-wider uppercase">
-                        ACTIVE
-                      </span>
-                    )}
-
-                    <span className="px-2 py-0.5 rounded-md bg-black/50 border border-white/10 text-neutral-300 text-[10px] font-mono tabular-nums">
-                      {char.id === "purple" && customCnt > 0
-                        ? `${customCnt}/4 custom`
-                        : `${filledCnt}/4`}
-                    </span>
-                  </button>
-                );
-              })}
+        <div className="p-6 overflow-y-auto space-y-5 custom-scrollbar">
+          {!hasAnyRealisticOrPink && (
+            <div className="px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-xs text-amber-100/90 flex items-start gap-2.5">
+              <Info size={16} className="text-amber-400 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <span className="font-semibold text-amber-300">Realistic &amp; Pink Assets Status: </span>
+                Your previous Realistic and Pink uploads belonged to an earlier browser remix and are not present in this restored workspace snapshot (only the Purple clips are bundled in repo). Upload your photos or videos below — every upload is now saved to both server storage and browser IndexedDB, and you can download a backup using <strong>Export Pack</strong>.
+              </div>
             </div>
+          )}
 
-            {/* Pack Toolbar */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-2.5">
+          {/* Character Switcher */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {CHARACTERS.map((char) => {
+              const active = selectedChar === char.id;
+              const charCount = videos.filter((v) => v.characterId === char.id).length;
+              return (
                 <button
-                  type="button"
-                  onClick={() => handleDownloadPack(selectedCharacter)}
-                  disabled={downloadingZip !== null || selectedFilledCount === 0}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/40 text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                  key={char.id}
+                  onClick={() => handleSelectCharacter(char.id)}
+                  className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                    active
+                      ? "bg-amber-500/20 border-amber-400 shadow-[0_0_20px_rgba(245,158,11,0.2)]"
+                      : "bg-white/5 border-white/10 hover:bg-white/10"
+                  }`}
                 >
-                  {downloadingZip === selectedCharacter ? (
-                    <Loader2 size={14} className="animate-spin" />
-                  ) : (
-                    <Download size={14} />
-                  )}
-                  <span>Download {selectedConfig.shortLabel} Pack</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleResetCharacter(selectedCharacter)}
-                  disabled={selectedCustomCount === 0}
-                  className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/40 text-xs font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  {selectedCharacter === "purple" ? (
-                    <Trash2 size={14} />
-                  ) : (
-                    <RotateCcw size={14} />
-                  )}
-                  <span>Reset {selectedConfig.shortLabel}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Character Info Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 border-y border-white/10 text-xs">
-              <div className="flex items-center gap-2 text-neutral-300">
-                {selectedConfig.id === "realistic" ? (
-                  <Sparkles size={14} className={getCharacterHeartColor(selectedConfig.id)} />
-                ) : (
-                  <Heart size={14} className={getCharacterHeartColor(selectedConfig.id)} />
-                )}
-                <span className="font-bold text-white">{selectedConfig.name}:</span>
-                <span className="text-neutral-400">{selectedConfig.description}</span>
-              </div>
-              <div className="text-xs font-mono text-neutral-400 shrink-0">
-                Hair: <span className="text-white font-semibold">{selectedConfig.hairLabel}</span>
-              </div>
-            </div>
-
-            {/* 4 Action Video Cards Grid (2x2) */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pb-2">
-              {SLOTS.map((item) => {
-                const IconComponent = item.icon;
-                const { url, isCustom, isStock } = resolveSlotDisplay(
-                  selectedCharacter,
-                  item.slot
-                );
-                const isUploading = uploadingSlot === `${selectedCharacter}:${item.slot}`;
-
-                return (
-                  <div
-                    key={`${selectedCharacter}-${item.slot}`}
-                    className="flex flex-col justify-between p-4 rounded-2xl bg-white/[0.03] border border-white/10 hover:border-purple-400/35 transition-all gap-3"
-                  >
-                    {/* Description */}
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-xs text-neutral-300 leading-relaxed">
-                        {item.description}
-                      </p>
-                    </div>
-
-                    {/* Video Preview or Empty Upload Dropzone */}
-                    {url ? (
-                      <div className="relative aspect-video w-full rounded-xl overflow-hidden bg-black border border-white/10">
-                        <video
-                          key={`${selectedCharacter}-${item.slot}-${url}`}
-                          src={url}
-                          playsInline
-                          muted
-                          loop
-                          autoPlay
-                          className="w-full h-full object-cover"
-                        />
-
-                        {/* Top-Left Origin Pill */}
-                        <span
-                          className={`absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md text-[11px] font-semibold backdrop-blur-md border ${
-                            isCustom
-                              ? "bg-emerald-950/85 text-emerald-200 border-emerald-400/40"
-                              : "bg-black/75 text-white/95 border-white/20"
-                          }`}
-                        >
-                          {isCustom ? "Custom File" : "Stock Asset"}
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-sm">{char.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      {charCount > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/20 text-emerald-300">
+                          {charCount}/6
                         </span>
-
-                        {/* Top-Right Single File Download Button */}
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadSingleSlot(selectedCharacter, item.slot)}
-                          className="absolute top-2.5 right-2.5 p-2 rounded-lg bg-black/75 hover:bg-black text-white border border-white/20 backdrop-blur-md transition-colors cursor-pointer"
-                          title={`Download ${selectedConfig.shortLabel} ${item.title}`}
-                        >
-                          <Download size={14} />
-                        </button>
-                      </div>
-                    ) : (
-                      <div
-                        onClick={() => fileInputRefs.current[item.slot]?.click()}
-                        className="relative aspect-video w-full rounded-xl border border-dashed border-white/20 hover:border-purple-400/60 bg-black/50 flex flex-col items-center justify-center cursor-pointer transition-colors p-4 text-center group"
-                      >
-                        <span className="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-neutral-900/90 text-neutral-400 border border-white/10">
-                          Empty Slot
-                        </span>
-                        <Upload
-                          size={24}
-                          className="text-neutral-500 group-hover:text-purple-400 transition-colors mb-2"
-                        />
-                        <span className="text-xs font-semibold text-neutral-200 group-hover:text-purple-200">
-                          {isUploading
-                            ? "Uploading..."
-                            : `Click to Upload ${item.title}`}
-                        </span>
-                        <span className="text-[11px] text-neutral-500 mt-1">
-                          Select .mp4, .webm or .mov from your device
-                        </span>
-                      </div>
-                    )}
-
-                    {/* Slot Header + Action Controls */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div className="p-1.5 rounded-lg bg-white/5 border border-white/10 text-purple-300 shrink-0">
-                          <IconComponent size={14} />
-                        </div>
-                        <div className="min-w-0">
-                          <h3 className="text-xs font-bold text-white truncate">
-                            {item.title}
-                          </h3>
-                          <span className="text-[10px] font-mono text-neutral-400">
-                            {item.role}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2">
-                        <input
-                          ref={(el) => {
-                            fileInputRefs.current[item.slot] = el;
-                          }}
-                          type="file"
-                          accept="video/mp4,video/webm,video/quicktime,video/*"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            if (file) handleFileUpload(item.slot, file);
-                            e.target.value = "";
-                          }}
-                        />
-
-                        <button
-                          type="button"
-                          onClick={() => fileInputRefs.current[item.slot]?.click()}
-                          disabled={isUploading}
-                          className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border border-purple-400/40 text-xs font-semibold transition-all cursor-pointer whitespace-nowrap"
-                        >
-                          <Upload size={13} />
-                          <span>
-                            {isUploading
-                              ? "Saving..."
-                              : isCustom || isStock
-                              ? "Replace Video"
-                              : "Upload Video"}
-                          </span>
-                        </button>
-
-                        {isCustom && (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveSlot(item.slot)}
-                            className="p-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 border border-rose-500/40 transition-colors cursor-pointer"
-                            title={`Remove custom ${item.title} video`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        )}
-                      </div>
+                      )}
+                      {active && <CheckCircle2 size={15} className="text-amber-400" />}
                     </div>
                   </div>
-                );
-              })}
-            </div>
+                  <p className="text-[11px] text-white/50 mt-1">{char.desc}</p>
+                </button>
+              );
+            })}
           </div>
-        </motion.div>
+
+          {statusMsg && (
+            <div className="px-4 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-300 flex items-center gap-2">
+              <Sparkles size={14} /> {statusMsg}
+            </div>
+          )}
+          {errorMsg && (
+            <div className="px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-xs text-rose-300">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* 6-Slot Photo + Video Grid */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {VIDEO_SLOTS.map((slot) => {
+              const existing = videos.find(
+                (v) => v.characterId === selectedChar && v.slot === slot.id
+              );
+              const isUploading = uploadingSlot === slot.id;
+              const existingIsImg = isImageMedia(existing);
+              return (
+                <div
+                  key={slot.id}
+                  className="p-4 rounded-2xl bg-black/50 border border-white/10 flex flex-col justify-between gap-3"
+                >
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-white">{slot.label}</h3>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-mono ${
+                          existing
+                            ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                            : "bg-white/10 text-white/50"
+                        }`}
+                      >
+                        {existing ? (existingIsImg ? "Photo" : "Video") : "Default"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-white/45 mt-1">{slot.desc}</p>
+                  </div>
+
+                  {existing?.urlPath && (
+                    existingIsImg ? (
+                      <img
+                        src={existing.urlPath}
+                        alt={`${selectedChar} ${slot.label}`}
+                        className="w-full h-32 object-cover rounded-xl border border-white/10 bg-black"
+                      />
+                    ) : (
+                      <video
+                        src={existing.urlPath}
+                        muted
+                        loop
+                        autoPlay
+                        playsInline
+                        className="w-full h-32 object-cover rounded-xl border border-white/10 bg-black"
+                      />
+                    )
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <label className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold cursor-pointer">
+                      {isUploading ? (
+                        <Loader2 size={14} className="animate-spin" />
+                      ) : (
+                        <>
+                          <Upload size={13} />
+                          <ImageIcon size={13} />
+                        </>
+                      )}
+                      {isUploading ? "Uploading..." : "Upload Photo / Video"}
+                      <input
+                        type="file"
+                        accept="image/*,video/*"
+                        className="hidden"
+                        disabled={isUploading}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          void handleFileUpload(slot.id, file);
+                          e.target.value = "";
+                        }}
+                      />
+                    </label>
+                    {existing && (
+                      <button
+                        onClick={() => void handleDeleteSlot(slot.id)}
+                        className="p-2 rounded-xl bg-white/5 hover:bg-rose-500/20 text-white/60 hover:text-rose-300 cursor-pointer"
+                        title="Remove custom media"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
-    </AnimatePresence>
+    </div>
   );
 }

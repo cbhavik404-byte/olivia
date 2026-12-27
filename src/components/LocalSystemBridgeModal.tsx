@@ -28,12 +28,7 @@ import {
   Gauge,
   Smartphone,
   Sparkles,
-  RotateCcw,
-  Chrome,
-  Globe,
-  ExternalLink,
-  Trash2,
-  Send
+  RotateCcw
 } from "lucide-react";
 import {
   localSystemBridge,
@@ -41,11 +36,8 @@ import {
   CliCommandResult,
   ProcessInfo,
 } from "../services/localSystemBridge";
-import { browserOperatorService } from "../services/browserOperatorService";
-import { BrowserBridgeStatus, SupportedAiPlatform } from "../types";
 import { playPCM, triggerHapticFeedback } from "../utils/audioUtils";
 import { getNexaAudio } from "../services/geminiService";
-import { recordAuditLog } from "../services/auditClientService";
 
 export interface LocalSystemBridgeModalProps {
   isOpen: boolean;
@@ -63,7 +55,6 @@ export interface LocalSystemBridgeModalProps {
   onBridgeOpacityChange?: (opacity: number) => void;
   touchFeedback?: number;
   onTouchFeedbackChange?: (intensity: number) => void;
-  initialTab?: "voice_os" | "browser_operator" | "telemetry" | "terminal" | "processes" | "setup";
 }
 
 const VOICE_PRESETS = [
@@ -91,15 +82,9 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
   onBridgeOpacityChange,
   touchFeedback,
   onTouchFeedbackChange,
-  initialTab,
 }) => {
   const [telemetry, setTelemetry] = useState<SystemTelemetry>(localSystemBridge.getTelemetry());
-  const [activeTab, setActiveTab] = useState<"voice_os" | "browser_operator" | "telemetry" | "terminal" | "processes" | "setup">(initialTab || "voice_os");
-  const [bridgeStatus, setBridgeStatus] = useState<BrowserBridgeStatus>(browserOperatorService.getStatus());
-  const [browserActionStatus, setBrowserActionStatus] = useState<string>("");
-  const [aiPlatformTarget, setAiPlatformTarget] = useState<SupportedAiPlatform>("chatgpt");
-  const [aiPromptDraft, setAiPromptDraft] = useState<string>("");
-  const [ytQuery, setYtQuery] = useState<string>("");
+  const [activeTab, setActiveTab] = useState<"voice_os" | "telemetry" | "terminal" | "processes" | "setup">("voice_os");
   const [daemonUrl, setDaemonUrl] = useState("ws://localhost:9099");
   const [isConnecting, setIsConnecting] = useState(false);
   const [cliInput, setCliInput] = useState("git status");
@@ -166,26 +151,11 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
   }, [touchFeedback]);
 
   useEffect(() => {
-    if (initialTab && isOpen) {
-      setActiveTab(initialTab);
-    }
-  }, [initialTab, isOpen]);
-
-  useEffect(() => {
     const unsub = localSystemBridge.subscribeTelemetry((t) => {
       setTelemetry({ ...t });
     });
-    const unsubBridge = browserOperatorService.subscribe((s) => {
-      setBridgeStatus({ ...s });
-    });
-    if (isOpen) {
-      browserOperatorService.refreshStatus().catch(() => {});
-    }
-    return () => {
-      unsub();
-      unsubBridge();
-    };
-  }, [isOpen]);
+    return () => unsub();
+  }, []);
 
   if (!isOpen) return null;
 
@@ -208,15 +178,6 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
     const res = await localSystemBridge.executeCommand(targetCmd);
     setCliLogs((prev) => [res, ...prev.slice(0, 19)]);
     setCliInput("");
-    recordAuditLog({
-      actionType: "local_cli_execution",
-      target: targetCmd,
-      status: res.exitCode === 0 ? "executed" : "failed",
-      confirmedByUser: true,
-      details: localSystemBridge.isSimulated()
-        ? `Executed simulated CLI command: ${targetCmd}`
-        : `Executed live daemon CLI command: ${targetCmd}`,
-    });
   };
 
   const handleMountDirectory = async () => {
@@ -245,13 +206,6 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
   const handleKillProc = async (proc: ProcessInfo) => {
     triggerHapticFeedback(hapticIntensity);
     await localSystemBridge.killProcess(proc.pid);
-    recordAuditLog({
-      actionType: "local_process_kill",
-      target: `${proc.name} (PID ${proc.pid})`,
-      status: "executed",
-      confirmedByUser: true,
-      details: `Terminated process ${proc.name} (PID ${proc.pid})`,
-    });
   };
 
   const handleLaunchApp = async (appName: string) => {
@@ -356,11 +310,11 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                   Local System Automation & Voice OS Bridge
                 </h2>
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-mono font-bold tracking-wider ${
-                  localSystemBridge.isLiveDaemonConnected()
-                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
-                    : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
+                  telemetry.connected 
+                    ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40" 
+                    : "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
                 }`}>
-                  {localSystemBridge.isLiveDaemonConnected() ? "LIVE DAEMON" : "SIMULATED DEMO"}
+                  {telemetry.connected ? "BRIDGE ACTIVE" : "ZERO-LATENCY OS"}
                 </span>
               </div>
               <p className="text-xs text-white/50 font-mono">
@@ -389,10 +343,9 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1.5 px-6 pt-3 border-b border-white/5 bg-[#090d16] overflow-x-auto">
+        <div className="flex items-center gap-2 px-6 pt-3 border-b border-white/5 bg-[#090d16]">
           {[
             { id: "voice_os", label: "Voice & OS Controls", icon: Volume2 },
-            { id: "browser_operator", label: `Chrome Operator (${bridgeStatus.extensionConnected ? bridgeStatus.tabCount : "Offline"})`, icon: Chrome },
             { id: "telemetry", label: "Live Telemetry", icon: Activity },
             { id: "terminal", label: "CLI & Scripts", icon: Terminal },
             { id: "processes", label: "Apps & Processes", icon: Layers },
@@ -407,7 +360,7 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                   triggerHapticFeedback(hapticIntensity);
                   setActiveTab(tab.id as any);
                 }}
-                className={`flex items-center gap-2 px-3.5 py-2 text-xs font-mono font-semibold rounded-t-xl transition-all border-b-2 cursor-pointer whitespace-nowrap ${
+                className={`flex items-center gap-2 px-4 py-2 text-xs font-mono font-semibold rounded-t-xl transition-all border-b-2 cursor-pointer ${
                   active
                     ? "text-cyan-300 border-cyan-400 bg-cyan-500/10 shadow-[0_0_15px_rgba(6,182,212,0.15)]"
                     : "text-white/50 border-transparent hover:text-white/80 hover:bg-white/[0.02]"
@@ -714,220 +667,9 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
             </div>
           )}
 
-          {/* TAB 1B: BUILT-IN EXTENSIONLESS BROWSER OPERATOR */}
-          {activeTab === "browser_operator" && (
-            <div className="flex flex-col gap-5">
-              {/* Built-In Engine Banner */}
-              <div className="p-4 rounded-2xl border bg-emerald-950/30 border-emerald-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="space-y-1">
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <Globe size={18} className="text-emerald-400" />
-                    <h3 className="text-sm font-bold text-white">Built-In Extensionless Browser Operator</h3>
-                    <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
-                      READY (NO EXTENSION NEEDED)
-                    </span>
-                    {bridgeStatus.extensionConnected && (
-                      <span className="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-500/40">
-                        + EXTENSION v{bridgeStatus.extensionVersion || "1.2"}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-xs text-white/70">
-                    Tracking {bridgeStatus.tabCount} managed Chrome tab(s). Google search summaries, built-in YouTube channel & playback control, AI prompt pre-fill, and NEXA-opened tab focus/close run natively without any extension.
-                  </p>
-                </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={async () => {
-                      const st = await browserOperatorService.refreshStatus();
-                      setBrowserActionStatus(
-                        `Browser Operator READY — tracking ${st.tabCount} managed Chrome tab(s)${st.extensionConnected ? ` + optional Extension v${st.extensionVersion || "1.2.0"}` : " (Extensionless mode active)"}.`
-                      );
-                    }}
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-mono text-white cursor-pointer"
-                  >
-                    <RefreshCw size={13} /> Refresh Tabs
-                  </button>
-                  <a
-                    href="/api/extension/download"
-                    download="nexa-chrome-extension.zip"
-                    title="Optional: load unpacked extension only if you want control over pre-existing third-party tabs not opened by NEXA"
-                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white/70 hover:text-white text-xs cursor-pointer"
-                  >
-                    <Download size={13} /> Optional Ext ZIP
-                  </a>
-                </div>
-              </div>
-
-              {browserActionStatus && (
-                <div className="px-3.5 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-200 font-mono">
-                  {browserActionStatus}
-                </div>
-              )}
-
-              {/* Live Managed Chrome Tabs */}
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-mono font-bold text-cyan-300 uppercase">
-                    Managed Chrome Tabs ({bridgeStatus.tabs.length})
-                  </span>
-                  <button
-                    onClick={async () => {
-                      const r = await browserOperatorService.focusTab("", true);
-                      setBrowserActionStatus(r.message);
-                    }}
-                    className="px-3 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/40 text-[11px] font-mono text-cyan-200 cursor-pointer"
-                  >
-                    Return to NEXA Tab
-                  </button>
-                </div>
-
-                {bridgeStatus.tabs.length === 0 ? (
-                  <div className="p-4 rounded-2xl bg-black/40 border border-white/10 text-xs text-white/40 font-mono">
-                    No managed tabs open yet. Open any site, YouTube video, or AI platform via NEXA to track and focus/close it here.
-                  </div>
-                ) : (
-                  <div className="max-h-52 overflow-y-auto rounded-2xl border border-white/10 bg-black/40 divide-y divide-white/5 custom-scrollbar">
-                    {bridgeStatus.tabs.map((tab) => (
-                      <div key={tab.id} className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-white truncate">{tab.title || "(Untitled)"}</span>
-                            {tab.isNexaTab && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-mono">NEXA</span>
-                            )}
-                            {tab.active && (
-                              <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px] font-mono">ACTIVE</span>
-                            )}
-                          </div>
-                          <div className="text-[10px] font-mono text-white/40 truncate">{tab.url}</div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            onClick={async () => {
-                              const r = await browserOperatorService.focusTab(tab.id);
-                              setBrowserActionStatus(r.message);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-mono cursor-pointer"
-                          >
-                            Focus
-                          </button>
-                          {!tab.isNexaTab && (
-                            <button
-                              onClick={async () => {
-                                const r = await browserOperatorService.closeSpecificTabs([tab.id]);
-                                setBrowserActionStatus(r.message);
-                                await browserOperatorService.refreshStatus();
-                              }}
-                              className="p-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 cursor-pointer"
-                              title="Close only this tab"
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* Quick YouTube & AI Platform Controls */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <div className="text-xs font-mono font-bold text-rose-300 uppercase flex items-center gap-1.5">
-                    <Globe size={13} /> YouTube Channel & Playback
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      value={ytQuery}
-                      onChange={(e) => setYtQuery(e.target.value)}
-                      placeholder="Channel or video name..."
-                      className="flex-1 px-3 py-1.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none"
-                    />
-                    <button
-                      onClick={async () => {
-                        if (!ytQuery.trim()) return;
-                        const r = await browserOperatorService.controlYouTube("open_channel", ytQuery.trim(), true);
-                        setBrowserActionStatus(r.message);
-                      }}
-                      className="px-3 py-1.5 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-xs font-bold text-rose-200 cursor-pointer"
-                    >
-                      Open & Play
-                    </button>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(["pause", "resume", "previous", "next"] as const).map((op) => (
-                      <button
-                        key={op}
-                        onClick={async () => {
-                          const r = await browserOperatorService.controlYouTube(op);
-                          setBrowserActionStatus(r.message);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] font-mono uppercase cursor-pointer"
-                      >
-                        {op}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 space-y-3">
-                  <div className="text-xs font-mono font-bold text-cyan-300 uppercase flex items-center gap-1.5">
-                    <Send size={13} /> AI Platform Prompt Stager (No Auto-Submit)
-                  </div>
-                  <div className="flex gap-1.5">
-                    {(["chatgpt", "claude", "gemini", "grok"] as SupportedAiPlatform[]).map((plat) => (
-                      <button
-                        key={plat}
-                        onClick={() => setAiPlatformTarget(plat)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] font-mono uppercase cursor-pointer ${
-                          aiPlatformTarget === plat
-                            ? "bg-cyan-500 text-black font-bold"
-                            : "bg-white/10 text-white/60 hover:text-white"
-                        }`}
-                      >
-                        {plat}
-                      </button>
-                    ))}
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={aiPromptDraft}
-                    onChange={(e) => setAiPromptDraft(e.target.value)}
-                    placeholder="Stage prompt text (leaves ready for review)..."
-                    className="w-full px-3 py-1.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white outline-none resize-none"
-                  />
-                  <div className="flex justify-end">
-                    <button
-                      onClick={async () => {
-                        if (!aiPromptDraft.trim()) return;
-                        const r = await browserOperatorService.operateAiPlatform(aiPlatformTarget, aiPromptDraft.trim(), false);
-                        setBrowserActionStatus(r.message);
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-black text-xs font-bold cursor-pointer"
-                    >
-                      <ExternalLink size={12} /> Stage on {aiPlatformTarget.toUpperCase()}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* TAB 1: LIVE TELEMETRY & HARDWARE CONTEXT */}
           {activeTab === "telemetry" && (
             <div className="flex flex-col gap-6">
-              {!localSystemBridge.isLiveDaemonConnected() && (
-                <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/30 flex items-start gap-2.5 text-xs text-amber-200">
-                  <AlertTriangle size={16} className="shrink-0 text-amber-400 mt-0.5" />
-                  <div>
-                    <span className="font-bold font-mono text-amber-300">[SIMULATED TELEMETRY MODE]</span>{" "}
-                    No live host daemon connected on <code className="text-white/90">{daemonUrl}</code>. CPU, RAM, disk, and process figures below are simulated locally in the browser until you run <code className="text-white/90">nexa_bridge_daemon.py</code>.
-                  </div>
-                </div>
-              )}
               {/* Top Quick Status Grid */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-4 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col gap-1">
@@ -1018,9 +760,7 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                   </div>
                   <div>
                     <span className="text-white/40">System Uptime:</span>
-                    <p className="text-white/90 font-bold">
-                      {telemetry.uptimeFormatted || `${Math.floor((telemetry.uptimeSeconds || 0) / 3600)}h ${Math.floor(((telemetry.uptimeSeconds || 0) % 3600) / 60)}m`}
-                    </p>
+                    <p className="text-white/90 font-bold">{telemetry.uptimeFormatted}</p>
                   </div>
                   <div>
                     <span className="text-white/40">Active Network Interfaces:</span>
@@ -1028,8 +768,8 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                   </div>
                   <div>
                     <span className="text-white/40">Bridge Status:</span>
-                    <p className={localSystemBridge.isLiveDaemonConnected() ? "text-emerald-400 font-bold" : "text-amber-400 font-bold"}>
-                      {localSystemBridge.isLiveDaemonConnected() ? "LIVE NATIVE DAEMON" : "SIMULATED SANDBOX"}
+                    <p className={telemetry.connected ? "text-emerald-400 font-bold" : "text-amber-400 font-bold"}>
+                      {telemetry.connected ? "Daemon Synced" : "Web Local Emulation"}
                     </p>
                   </div>
                 </div>
@@ -1040,23 +780,12 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
           {/* TAB 2: TERMINAL CLI & AUTOMATION SCRIPTS */}
           {activeTab === "terminal" && (
             <div className="flex flex-col gap-4">
-              {!localSystemBridge.isLiveDaemonConnected() && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 flex items-start gap-2.5 text-xs text-amber-200">
-                  <AlertTriangle size={15} className="shrink-0 text-amber-400 mt-0.5" />
-                  <div>
-                    <span className="font-bold font-mono text-amber-300">[SIMULATED TERMINAL]</span>{" "}
-                    Commands executed right now return deterministic sandbox previews rather than real host shell output. Start <code className="text-white/90">nexa_bridge_daemon.py</code> for live OS execution.
-                  </div>
-                </div>
-              )}
               <div className="flex items-center justify-between">
                 <span className="text-xs font-mono font-bold tracking-wider text-cyan-300 uppercase">
                   Execute Local Command Line / Shell
                 </span>
                 <span className="text-[11px] font-mono text-white/40">
-                  {localSystemBridge.isLiveDaemonConnected()
-                    ? "Runs directly on client host via Live Bridge Daemon"
-                    : "Simulated sandbox preview (Daemon offline)"}
+                  Runs directly on client host via Bridge Daemon
                 </span>
               </div>
 
@@ -1118,18 +847,9 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                   ) : (
                     cliLogs.map((log, idx) => (
                       <div key={idx} className="border-b border-white/5 pb-2.5 last:border-b-0">
-                        <div className="flex items-center justify-between text-[11px] text-white/50 mb-1 gap-2">
-                          <span className="flex items-center gap-2 min-w-0">
-                            <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold shrink-0 ${
-                              log.isSimulated
-                                ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
-                                : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
-                            }`}>
-                              {log.isSimulated ? "SIMULATED" : "LIVE DAEMON"}
-                            </span>
-                            <span className="text-cyan-400 font-bold truncate">$ {log.command}</span>
-                          </span>
-                          <span className="shrink-0">Code: {log.exitCode} • {log.durationMs}ms</span>
+                        <div className="flex items-center justify-between text-[11px] text-white/50 mb-1">
+                          <span className="text-cyan-400 font-bold">$ {log.command}</span>
+                          <span>Code: {log.exitCode} • {log.durationMs}ms</span>
                         </div>
                         {log.stdout && (
                           <pre className="text-emerald-300 whitespace-pre-wrap text-[11px]">{log.stdout}</pre>
@@ -1148,21 +868,12 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
           {/* TAB 3: APPS & RUNNING PROCESSES */}
           {activeTab === "processes" && (
             <div className="flex flex-col gap-5">
-              {!localSystemBridge.isLiveDaemonConnected() && (
-                <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-400/30 flex items-start gap-2.5 text-xs text-amber-200">
-                  <AlertTriangle size={15} className="shrink-0 text-amber-400 mt-0.5" />
-                  <div>
-                    <span className="font-bold font-mono text-amber-300">[SIMULATED PROCESS TABLE]</span>{" "}
-                    Launchers & process termination operate on simulated entries unless the live native daemon is connected.
-                  </div>
-                </div>
-              )}
               <div className="flex items-center justify-between">
                 <span className="text-xs font-mono font-bold tracking-wider text-cyan-300 uppercase">
                   Desktop Applications & Active Processes
                 </span>
                 <span className="text-[11px] font-mono text-white/40">
-                  Total Active: {(telemetry.topProcesses || telemetry.activeProcesses || []).length}
+                  Total Active: {telemetry.topProcesses.length}
                 </span>
               </div>
 
@@ -1193,17 +904,17 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
                         <th className="p-3">PID</th>
                         <th className="p-3">Process Name</th>
                         <th className="p-3">CPU %</th>
-                        <th className="p-3">Memory (MB)</th>
+                        <th className="p-3">Memory %</th>
                         <th className="p-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/5">
-                      {(telemetry.topProcesses || telemetry.activeProcesses || []).map((proc) => (
+                      {telemetry.topProcesses.map((proc) => (
                         <tr key={proc.pid} className="hover:bg-white/[0.02]">
                           <td className="p-3 text-white/40">{proc.pid}</td>
                           <td className="p-3 font-semibold text-white/90">{proc.name}</td>
                           <td className="p-3 text-cyan-300">{proc.cpu.toFixed(1)}%</td>
-                          <td className="p-3 text-purple-300">{proc.memory.toFixed(1)}</td>
+                          <td className="p-3 text-purple-300">{proc.memory.toFixed(1)}%</td>
                           <td className="p-3 text-right">
                             <button
                               onClick={() => handleKillProc(proc)}
@@ -1289,10 +1000,8 @@ export const LocalSystemBridgeModal: React.FC<LocalSystemBridgeModalProps> = ({
         {/* Footer Bar */}
         <div className="flex items-center justify-between px-6 py-3 border-t border-white/10 bg-[#090d16] text-xs font-mono text-white/50">
           <span className="flex items-center gap-2">
-            <span className={`w-2 h-2 rounded-full ${localSystemBridge.isLiveDaemonConnected() ? "bg-emerald-400 animate-ping" : "bg-amber-400"}`} />
-            {localSystemBridge.isLiveDaemonConnected()
-              ? "LIVE NATIVE OS DAEMON CONNECTED"
-              : "SIMULATED SANDBOX (START DAEMON FOR LIVE OS)"}
+            <span className={`w-2 h-2 rounded-full ${telemetry.connected ? "bg-emerald-400 animate-ping" : "bg-cyan-400"}`} />
+            {telemetry.connected ? "LOCAL OS BRIDGE SYNCHRONIZED" : "ZERO-LATENCY WEB RUNTIME ACTIVE"}
           </span>
           <span className="text-cyan-400 font-semibold">NEXA / JARVIS v2.5 APEX</span>
         </div>

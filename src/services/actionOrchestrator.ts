@@ -2,6 +2,7 @@ import { SupportedAiPlatform } from "../types";
 import { browserOperatorService } from "./browserOperatorService";
 import { recordAuditLog } from "./auditClientService";
 import { matchAppRegistryCommand } from "./appCommandRegistry";
+import { localSystemBridge } from "./localSystemBridge";
 
 export interface OrchestratorContext {
   getNotepadText: () => string;
@@ -16,6 +17,7 @@ export interface OrchestratorContext {
   runNewsBriefing: (query?: string, category?: string) => Promise<string>;
   runSelfImprovementBriefing: () => Promise<string>;
   runGmailVoiceQuery: (command: string) => Promise<string | null>;
+  onDesktopScreenshot?: (dataUrl: string) => void;
 }
 
 export interface OrchestratedOutcome {
@@ -215,20 +217,19 @@ export async function orchestrateMasterIntent(
     };
   }
 
-  // 5. GMAIL ASSISTANT VOICE QUERIES
+  // 5. AI EMAIL DRAFTER VOICE & TEXT QUERIES
   if (
-    /\b(?:check|read|summarize|search|find|draft|reply|send)\b.*\b(?:email|emails|gmail|inbox|mail)\b/i.test(lower) ||
-    lower.includes("unread emails") ||
-    lower.includes("new email")
+    /\b(?:draft|write|compose|reply|create)\b.*\b(?:email|emails|mail)\b/i.test(lower) ||
+    /\b(?:open)\b.*\b(?:email\s+drafter|draft\s+email)\b/i.test(lower)
   ) {
-    const gmailReply = await ctx.runGmailVoiceQuery(cleaned);
-    if (gmailReply) {
+    const emailReply = await ctx.runGmailVoiceQuery(cleaned);
+    if (emailReply) {
       return {
         handled: true,
         verified: true,
-        requiresSeriousTone: true,
-        actionId: "gmail.voice_assistant",
-        responseText: gmailReply,
+        requiresSeriousTone: false,
+        actionId: "email.drafter",
+        responseText: emailReply,
       };
     }
   }
@@ -429,11 +430,25 @@ export async function orchestrateMasterIntent(
     };
   }
 
+  // 7.5 AVATAR VIDEOS / REALISTIC CHARACTER VOICE/TEXT SHORTCUTS
+  if (
+    /\b(?:open|show|manage|upload)\b.*\b(?:avatar\s*videos?|video\s*matrix|realistic\s*avatar|pink\s*avatar|purple\s*avatar)\b/i.test(lower)
+  ) {
+    ctx.openModulePanel("video_manager");
+    return {
+      handled: true,
+      verified: true,
+      requiresSeriousTone: true,
+      actionId: "ui.open_avatar_videos",
+      responseText: "Opened the 12-Video Avatar Matrix so you can switch characters or upload/remove videos permanently.",
+    };
+  }
+
   // 8. YOUTUBE OPEN, SEARCH, CHANNEL & PLAYBACK CONTROL
   const ytChannelMatch = lower.match(/(?:open|go\s+to|find)\s+(?:the\s+)?(.+?)\s+youtube\s+channel(?:\s+and\s+play(?:\s+the\s+first\s+video)?)?/i);
   if (ytChannelMatch) {
     const channelName = ytChannelMatch[1].trim();
-    const playFirst = lower.includes("play") || true;
+    const playFirst = true;
     const res = await browserOperatorService.controlYouTube("open_channel", channelName, playFirst);
     return {
       handled: true,
@@ -448,7 +463,7 @@ export async function orchestrateMasterIntent(
     const res = await browserOperatorService.controlYouTube("pause");
     return { handled: true, verified: res.ok, requiresSeriousTone: true, actionId: "youtube.pause", responseText: res.message };
   }
-  if (lower === "resume youtube" || lower === "resume the video" || lower === "resume video") {
+  if (lower === "resume youtube" || lower === "resume the video" || lower === "resume video" || lower === "play the video") {
     const res = await browserOperatorService.controlYouTube("resume");
     return { handled: true, verified: res.ok, requiresSeriousTone: true, actionId: "youtube.resume", responseText: res.message };
   }
@@ -461,15 +476,30 @@ export async function orchestrateMasterIntent(
     return { handled: true, verified: res.ok, requiresSeriousTone: true, actionId: "youtube.previous", responseText: res.message };
   }
 
-  // Open YouTube & search/play
-  const ytOpenAndPlay = lower.match(/^(?:open|launch|go\s+to)\s+youtube\s+(?:and\s+|to\s+)?(?:search|find|look\s+up|play)\s+(?:for\s+)?(.+)$/i);
-  const ytSearchPlayMatch = lower.match(/^(?:search|find|play|watch)\s+(.+?)\s+(?:on|in)\s+youtube$/i) || lower.match(/^(?:youtube\s+search|search\s+youtube|search\s+on\s+youtube|play\s+on\s+youtube)\s+(?:for\s+)?(.+)$/i);
+  // Open YouTube & search/play (English + Hinglish, never falls through to Google)
+  const ytOpenAndPlay =
+    cleaned.match(/^(?:open|launch|go\s+to|start)\s+youtube\s+(?:and\s+|to\s+|then\s+)?(?:search|find|look\s+up|play|watch|stream)(?:\s+for)?\s*(.+)$/i) ||
+    cleaned.match(/^youtube\s+(?:kholo|open\s+karo|chalao)\s+(?:aur|and)\s+(?:search|play|chalao|dikhao)\s*(?:karo\s*)?(.*)$/i);
+  const ytSearchPlayMatch =
+    cleaned.match(/^(?:search|find|play|watch|open)\s+(.+?)\s+(?:on|in|pe|par)\s+youtube(?:\s+karo)?$/i) ||
+    cleaned.match(/^(?:youtube\s+(?:search|play)|search\s+youtube|search\s+on\s+youtube|play\s+on\s+youtube|youtube\s+(?:pe|par))\s+(?:for\s+)?(.+?)(?:\s+(?:search|play)\s+karo)?$/i) ||
+    (lower.includes("youtube") && (/\b(?:search|play|watch|video|channel|chalao|dikhao|bajao)\b/i.test(lower)) && !/\bon\s+google\b/i.test(lower)
+      ? [cleaned, cleaned] as RegExpMatchArray
+      : null);
+
   if (ytOpenAndPlay || ytSearchPlayMatch) {
-    const query = (ytOpenAndPlay?.[1] || ytSearchPlayMatch?.[1] || "").trim();
-    const isPlay = /\b(?:play|watch)\b/i.test(lower);
-    const res = isPlay
-      ? await browserOperatorService.controlYouTube("search_and_play", query, true)
-      : await browserOperatorService.searchWeb(query, "youtube");
+    let query = (ytOpenAndPlay?.[1] || ytSearchPlayMatch?.[1] || "")
+      .replace(/^(?:open|launch|go\s+to|start)\s+youtube\s*(?:and\s+|to\s+|then\s+)?/i, "")
+      .replace(/^(?:search|find|look\s+up|play|watch|stream|open)\s+(?:for\s+|about\s+)?/i, "")
+      .replace(/\s+(?:on|in|pe|par)\s+youtube\s*$/i, "")
+      .replace(/\byoutube\b/gi, "")
+      .replace(/\b(?:karo|chalao|dikhao|please)\b/gi, "")
+      .trim();
+    const isPlay = /\b(?:play|watch|stream|chalao|bajao)\b/i.test(lower);
+    if (/^(?:for\s+)?(?:a|an|any|some|the|one|ek|koi)?\s*(?:video|videos)$/i.test(query)) {
+      query = "";
+    }
+    const res = await browserOperatorService.controlYouTube("search_and_play", query, isPlay);
     return {
       handled: true,
       verified: res.ok,
@@ -480,15 +510,21 @@ export async function orchestrateMasterIntent(
   }
 
   // 9. GOOGLE SEARCH & GENERAL WEB SEARCH ("Open Google and search X", "Search for X", "Google X")
-  const googleOpenSearch = cleaned.match(/^(?:open|launch|go\s+to)\s+google\s+(?:and\s+|to\s+)?(?:search|find|look\s+up)\s+(?:for\s+|about\s+)?(.+)$/i);
+  const googleOpenSearch =
+    cleaned.match(/^(?:open|launch|go\s+to)\s+google\s+(?:and\s+|to\s+|then\s+)?(?:search|find|look\s+up)\s+(?:for\s+|about\s+)?(.+)$/i) ||
+    cleaned.match(/^google\s+(?:kholo|pe|par)\s+(?:and\s+|aur\s+)?(?:search\s+)?(?:for\s+)?(.+?)(?:\s+search\s+karo)?$/i);
   const googleExplicitSearch =
     cleaned.match(/^(?:search\s+(?:on\s+)?google\s+(?:for\s+)?|google\s+search\s+(?:for\s+)?|search\s+the\s+web\s+for\s+|google\s+)(.+)$/i) ||
-    cleaned.match(/^(?:search|find|look\s+up)\s+(?:for\s+)?(.+?)\s+(?:on|in)\s+google$/i);
+    cleaned.match(/^(?:search|find|look\s+up)\s+(?:for\s+)?(.+?)\s+(?:on|in|pe|par)\s+google$/i);
   const genericWebSearch = cleaned.match(/^search\s+(?:for\s+)?(.+)$/i);
 
-  if (googleOpenSearch || googleExplicitSearch || (genericWebSearch && !lower.includes("email") && !lower.includes("gmail") && !lower.includes("youtube") && !lower.includes("lead"))) {
+  if (
+    !lower.includes("youtube") &&
+    (googleOpenSearch || googleExplicitSearch || (genericWebSearch && !lower.includes("email") && !lower.includes("gmail") && !lower.includes("lead")))
+  ) {
     const query = (googleOpenSearch?.[1] || googleExplicitSearch?.[1] || genericWebSearch?.[1] || "")
       .replace(/^(?:for|about)\s+/i, "")
+      .replace(/\s+(?:on|in)\s+google\s*$/i, "")
       .trim();
     if (query) {
       const res = await browserOperatorService.searchWeb(query, "google");
@@ -530,7 +566,9 @@ export async function orchestrateMasterIntent(
       : undefined;
     const extRes = await browserOperatorService.extractActiveTabSummary(targetUrl);
     if (!extRes.ok) {
-      const errMsg = "error" in extRes ? extRes.error : ("message" in extRes ? extRes.message : undefined);
+      const errMsg = "error" in extRes && typeof extRes.error === "string"
+        ? extRes.error
+        : ("message" in extRes && typeof (extRes as any).message === "string" ? String((extRes as any).message) : undefined);
       return {
         handled: true,
         verified: false,

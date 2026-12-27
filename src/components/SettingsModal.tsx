@@ -3,28 +3,23 @@ import {
   Sliders, Brain, Music, Trash2, Plus, X, Sparkles, Volume2, Check, 
   Play, Loader2, Cpu, ShieldCheck, Zap, Activity, Flame, Rocket, 
   Compass, CheckCircle2, DollarSign, Shield, Dumbbell, MessageSquare, User, Award, Heart,
-  Mail, Smile, Upload, Languages, RefreshCw, FileText, Globe
+  Mail, Smile, Key, Upload, Search
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { getNexaAudio, getNexaAudioWithMetadata } from "../services/geminiService";
-import { PersonalityMode, KissAnimationType, LanguageRegister, ProfanityLevel, PersonalityKnowledgeEntry, KnowledgeUpdateLog, AuditLogEntry, OliviaVoiceStyle, OliviaCreatorConfig, ApiTelemetryEntry, ApiTelemetrySummary } from "../types";
+import { getNexaAudio } from "../services/geminiService";
+import { apiFetch } from "../services/accessService";
+import { PersonalityMode, KissAnimationType } from "../types";
 import { getAllPersonalities, getPersonalityById } from "../personalities";
-import { languageConfigService } from "../services/languageConfigService";
-import { knowledgeClientService } from "../services/knowledgeClientService";
-import { fetchAuditLogs, fetchApiTelemetry, clearApiTelemetry } from "../services/auditClientService";
-import { decodeBase64AudioToAudioBuffer, playPCM, stopAllPCM } from "../utils/audioUtils";
-import {
-  getStoredOliviaVoiceStyle,
-  setStoredOliviaVoiceStyle,
-  getAllOliviaVoiceProfiles,
-  ResolvedOliviaVoiceStyle,
-} from "../services/oliviaVoiceActingEngine";
-import {
-  getOliviaCreatorConfig,
-  updateOliviaCreatorConfig,
-  resetOliviaCreatorConfig,
-  getNormalizedBalance,
-} from "../services/oliviaConfigService";
+
+interface CatalogVoiceItem {
+  id: string;
+  name: string;
+  description: string;
+  gender: string;
+  languageCode: string;
+  accent: string;
+  pitch: string;
+}
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -46,9 +41,9 @@ interface SettingsModalProps {
 }
 
 const VOICE_PRESETS = [
-  { id: "Zephyr", name: "Zephyr", desc: "Bright, energetic & sassy female voice (Absolute Default)", gender: "Female", tag: "Default / Sassy" },
-  { id: "Aoede", name: "Aoede", desc: "Expressive, theatrical & dramatic female voice", gender: "Female", tag: "Dramatic / Theatrical" },
-  { id: "Kore", name: "Kore", desc: "Soothing, gentle & sweet female voice", gender: "Female", tag: "Calm / Gentle" },
+  { id: "Kore", name: "Kore", desc: "Sweet, soft, warm & gentle female voice (Oliviya Default)", gender: "Female", tag: "Sweet / Default" },
+  { id: "Aoede", name: "Aoede", desc: "Melodic, silky & expressive female voice", gender: "Female", tag: "Melodic / Warm" },
+  { id: "Zephyr", name: "Zephyr", desc: "Bright, energetic & sassy female voice", gender: "Female", tag: "Bright / Sassy" },
   { id: "Puck", name: "Puck", desc: "Playful, witty & energetic male voice", gender: "Male", tag: "Witty" },
   { id: "Charon", name: "Charon", desc: "Deep, smooth & resonant male voice", gender: "Male", tag: "Deep" },
   { id: "Fenrir", name: "Fenrir", desc: "Warm, strong & confident male voice", gender: "Male", tag: "Rational / Direct" },
@@ -59,7 +54,7 @@ export default function SettingsModal({
   onClose,
   voicePitch,
   onPitchChange,
-  selectedVoice = "Zephyr",
+  selectedVoice = "Kore",
   onVoiceChange,
   isDancing,
   onToggleTestDance,
@@ -74,31 +69,17 @@ export default function SettingsModal({
 }: SettingsModalProps) {
   const [memories, setMemories] = useState<string[]>([]);
   const [newMemory, setNewMemory] = useState("");
-  const [activeTab, setActiveTab] = useState<"personality" | "voice" | "language" | "effects" | "memory" | "music" | "audit">("personality");
+  const [activeTab, setActiveTab] = useState<"personality" | "voice" | "effects" | "memory" | "music" | "api_key">("personality");
   const [previewingVoice, setPreviewingVoice] = useState<string | null>(null);
-  const [selectedLangPersonaId, setSelectedLangPersonaId] = useState<string>(personalityMode || "default");
-  const [langRegister, setLangRegister] = useState<LanguageRegister>("casual");
-  const [profanityLevel, setProfanityLevel] = useState<ProfanityLevel>(1);
-  const [allowSlang, setAllowSlang] = useState<boolean>(true);
-  const [langConfigVersion, setLangConfigVersion] = useState<number>(0);
-  const [knowledgeEntries, setKnowledgeEntries] = useState<PersonalityKnowledgeEntry[]>([]);
-  const [knowledgeLogs, setKnowledgeLogs] = useState<KnowledgeUpdateLog[]>([]);
-  const [isRefreshingKnowledge, setIsRefreshingKnowledge] = useState(false);
-  const [knowledgeRefreshMsg, setKnowledgeRefreshMsg] = useState<string>("");
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
-  const [apiTelemetrySummary, setApiTelemetrySummary] = useState<ApiTelemetrySummary | null>(null);
-  const [apiTelemetryRecent, setApiTelemetryRecent] = useState<ApiTelemetryEntry[]>([]);
-  const [oliviaStyle, setOliviaStyle] = useState<OliviaVoiceStyle>(() => getStoredOliviaVoiceStyle());
-  const [auditioningOliviaStyle, setAuditioningOliviaStyle] = useState<string | null>(null);
-  const [oliviaCreatorConfig, setOliviaCreatorConfig] = useState<OliviaCreatorConfig>(() =>
-    getOliviaCreatorConfig()
-  );
+  const [customApiKey, setCustomApiKey] = useState<string>("");
+  const [keySavedMessage, setKeySavedMessage] = useState<boolean>(false);
+  const [catalogVoices, setCatalogVoices] = useState<CatalogVoiceItem[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState<boolean>(false);
+  const [catalogSource, setCatalogSource] = useState<"live_api" | "fallback" | null>(null);
+  const [voiceFilter, setVoiceFilter] = useState<"all" | "indian" | "sweet">("all");
+  const [voiceSearch, setVoiceSearch] = useState<string>("");
 
-  const handleUpdateOliviaCreator = (patch: Partial<OliviaCreatorConfig>) => {
-    const next = updateOliviaCreatorConfig(patch);
-    setOliviaCreatorConfig(next);
-  };
-
+  // Load memories and API key from localStorage
   const loadMemories = () => {
     if (typeof window !== "undefined") {
       const saved = localStorage.getItem("nexa_memories");
@@ -112,43 +93,16 @@ export default function SettingsModal({
       } else {
         setMemories([]);
       }
+      const storedKey = localStorage.getItem("nexa_custom_gemini_api_key") || "";
+      setCustomApiKey(storedKey);
     }
-  };
-
-  const loadLanguageAndKnowledge = async (targetPersonaId: string = selectedLangPersonaId || personalityMode || "default") => {
-    await languageConfigService.ensureSynced();
-    const cfg = languageConfigService.getConfig(targetPersonaId);
-    setLangRegister(cfg.languageRegister);
-    setProfanityLevel(cfg.profanityLevel);
-    setAllowSlang(cfg.allowSlang);
-    setLangConfigVersion((v) => v + 1);
-    const [entries, kLogs] = await Promise.all([
-      knowledgeClientService.getKnowledge(targetPersonaId, true),
-      knowledgeClientService.listLogs(12),
-    ]);
-    setKnowledgeEntries(entries);
-    setKnowledgeLogs(kLogs);
-  };
-
-  const loadAuditAndTelemetry = async () => {
-    const [logs, telemetryData] = await Promise.all([
-      fetchAuditLogs(30),
-      fetchApiTelemetry(40),
-    ]);
-    setAuditLogs(logs);
-    setApiTelemetrySummary(telemetryData.summary);
-    setApiTelemetryRecent(telemetryData.recent);
   };
 
   useEffect(() => {
     if (isOpen) {
-      const activeId = personalityMode || "default";
-      setSelectedLangPersonaId(activeId);
       loadMemories();
-      loadLanguageAndKnowledge(activeId);
-      loadAuditAndTelemetry().catch(() => {});
     }
-  }, [isOpen, personalityMode]);
+  }, [isOpen]);
 
   useEffect(() => {
     const handleMemoryUpdate = () => loadMemories();
@@ -175,21 +129,74 @@ export default function SettingsModal({
     localStorage.removeItem("nexa_memories");
   };
 
+  const fetchVoiceCatalog = async (filter: "all" | "indian" | "sweet", query: string) => {
+    setCatalogLoading(true);
+    try {
+      const params = new URLSearchParams({ gender: "female" });
+      if (filter === "indian" || filter === "sweet") params.set("filter", filter);
+      if (query.trim()) params.set("search", query.trim());
+      const resp = await apiFetch(`/api/voices?${params.toString()}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      setCatalogVoices(Array.isArray(data?.voices) ? data.voices : []);
+      setCatalogSource(data?.source === "live_api" ? "live_api" : "fallback");
+    } catch (err) {
+      console.warn("Could not load voice catalog", err);
+      setCatalogVoices([]);
+      setCatalogSource("fallback");
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || activeTab !== "voice") return;
+    const timer = setTimeout(() => {
+      void fetchVoiceCatalog(voiceFilter, voiceSearch);
+    }, voiceSearch.trim() ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [isOpen, activeTab, voiceFilter, voiceSearch]);
+
   const handlePreviewVoice = async (voiceId: string) => {
     if (previewingVoice) return;
     setPreviewingVoice(voiceId);
     try {
-      const sampleText = `Hello Bhavik! This is my ${voiceId} voice. How do I sound to you?`;
-      const base64Audio = await getNexaAudio(sampleText, voiceId);
+      const sampleText =
+        "ओ ऐका ना भाविक! मी तुमची ओलीविया बोलतीय... Hello! कसा वाटतोय माझा आवाज?";
+      const sweetStyle =
+        "Ultra-sweet, velvety, heart-melting loving young Indian wife voice with a warm genuine smile audible in every syllable, delicate melodic upward lilt on 'ओ ऐका ना' and 'Hello', never nasal or robotic.";
+      const base64Audio = await getNexaAudio(sampleText, voiceId, false, sweetStyle);
       if (base64Audio) {
-        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)({ sampleRate: 24000 });
-        const audioBuffer = decodeBase64AudioToAudioBuffer(audioCtx, base64Audio);
+        const audioCtx = new (window.AudioContext || (window as any).webkitAudioContext)();
+        const binaryStr = atob(base64Audio);
+        const len = binaryStr.length;
+        const bytes = new Uint8Array(len);
+        for (let i = 0; i < len; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+
+        const isWavContainer =
+          len >= 12 &&
+          bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
+
+        let audioBuffer: AudioBuffer;
+        if (isWavContainer) {
+          audioBuffer = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
+        } else {
+          const evenLen = len - (len % 2);
+          const pcm16 = new Int16Array(bytes.buffer, 0, evenLen / 2);
+          const float32 = new Float32Array(pcm16.length);
+          for (let i = 0; i < pcm16.length; i++) {
+            float32[i] = pcm16[i] / 32768.0;
+          }
+          audioBuffer = audioCtx.createBuffer(1, float32.length, 24000);
+          audioBuffer.getChannelData(0).set(float32);
+        }
 
         const source = audioCtx.createBufferSource();
         source.buffer = audioBuffer;
         source.playbackRate.value = voicePitch;
 
-        // Global +50% volume boost for all NEXA Elite Minds
         const gainNode = audioCtx.createGain();
         gainNode.gain.setValueAtTime(1.5, audioCtx.currentTime);
 
@@ -304,26 +311,15 @@ export default function SettingsModal({
               Music
             </button>
             <button
-              onClick={() => setActiveTab("language")}
-              className={`flex-1 min-w-[100px] flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-all ${
-                activeTab === "language"
-                  ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm"
-                  : "text-white/60 hover:text-white"
-              }`}
-            >
-              <Languages className="w-3.5 h-3.5 text-emerald-400" />
-              Tone & Brain
-            </button>
-            <button
-              onClick={() => setActiveTab("audit")}
-              className={`flex-1 min-w-[85px] flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-all ${
-                activeTab === "audit"
+              onClick={() => setActiveTab("api_key")}
+              className={`flex-1 min-w-[80px] flex items-center justify-center gap-1.5 py-2 text-xs font-semibold rounded-lg transition-all ${
+                activeTab === "api_key"
                   ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
                   : "text-white/60 hover:text-white"
               }`}
             >
-              <FileText className="w-3.5 h-3.5 text-amber-400" />
-              Audit Log
+              <Key className="w-3.5 h-3.5 text-amber-400" />
+              API Key
             </button>
           </div>
 
@@ -491,6 +487,128 @@ export default function SettingsModal({
                   </div>
                 </div>
 
+                {/* Browse More Sweet Female Voices (Gemini 2,000+ Catalog) */}
+                <div className="pt-3 border-t border-white/10 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-bold uppercase tracking-wider text-pink-300">
+                      Browse More Sweet Voices
+                    </label>
+                    {catalogSource === "live_api" && (
+                      <span className="text-[10px] font-mono text-white/50">
+                        {catalogVoices.length} loaded
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {(
+                      [
+                        { id: "all", label: "All Female" },
+                        { id: "indian", label: "Indian / Marathi" },
+                        { id: "sweet", label: "Sweet & Soft" },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setVoiceFilter(f.id)}
+                        className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-colors whitespace-nowrap border ${
+                          voiceFilter === f.id
+                            ? "bg-pink-500/25 border-pink-400/70 text-pink-200"
+                            : "bg-white/5 border-white/10 text-white/60 hover:text-white hover:bg-white/10"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-white/40 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={voiceSearch}
+                      onChange={(e) => setVoiceSearch(e.target.value)}
+                      placeholder="Search voice (e.g. gentle, warm, bright, cheerful)..."
+                      className="w-full bg-white/5 border border-white/15 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-white/40 focus:outline-none focus:border-pink-400"
+                    />
+                  </div>
+
+                  {catalogLoading ? (
+                    <div className="flex items-center justify-center gap-2 py-4 text-xs text-white/50">
+                      <Loader2 className="w-4 h-4 animate-spin text-pink-300" />
+                      <span>Loading voices...</span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-[190px] overflow-y-auto pr-1">
+                      {catalogVoices
+                        .filter((cv) => !VOICE_PRESETS.some((p) => p.id === cv.id))
+                        .map((cv) => {
+                          const isSelected = selectedVoice === cv.id;
+                          const isPreviewing = previewingVoice === cv.id;
+                          return (
+                            <div
+                              key={`catalog-voice-${cv.id}`}
+                              className={`p-2.5 rounded-xl border text-left transition-all flex flex-col justify-between ${
+                                isSelected
+                                  ? "bg-pink-950/40 border-pink-400"
+                                  : "bg-white/[0.04] border-white/10 hover:bg-white/[0.08]"
+                              }`}
+                            >
+                              <div className="mb-1.5">
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-xs font-bold text-white truncate flex items-center gap-1">
+                                    {cv.name}
+                                    {isSelected && <Check className="w-3.5 h-3.5 text-pink-300 shrink-0" />}
+                                  </span>
+                                  {(cv.languageCode || cv.pitch) && (
+                                    <span className="text-[10px] font-mono text-white/45 shrink-0">
+                                      {cv.languageCode || cv.pitch}
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10.5px] text-white/55 line-clamp-2 mt-0.5 leading-snug">
+                                  {cv.description || cv.accent || "Preset Gemini voice"}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 pt-1 border-t border-white/5">
+                                <button
+                                  type="button"
+                                  onClick={() => onVoiceChange && onVoiceChange(cv.id)}
+                                  className={`flex-1 py-1 px-2 rounded-lg text-[11px] font-semibold transition-all ${
+                                    isSelected
+                                      ? "bg-pink-500 text-black font-bold"
+                                      : "bg-white/10 text-white hover:bg-white/20"
+                                  }`}
+                                >
+                                  {isSelected ? "Selected" : "Use Voice"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePreviewVoice(cv.id)}
+                                  disabled={isPreviewing}
+                                  title={`Preview ${cv.name} voice`}
+                                  className="p-1.5 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 border border-purple-500/30 text-purple-300 transition-colors flex items-center justify-center"
+                                >
+                                  {isPreviewing ? (
+                                    <Loader2 className="w-3 h-3 animate-spin text-purple-300" />
+                                  ) : (
+                                    <Play className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      {catalogVoices.filter((cv) => !VOICE_PRESETS.some((p) => p.id === cv.id)).length === 0 && (
+                        <div className="col-span-2 text-center py-3 text-[11px] text-white/45">
+                          No additional voices match this filter right now. Try clearing search or picking Kore / Aoede above.
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {/* Pitch Slider Section */}
                 <div className="pt-2 border-t border-white/10">
                   <div className="flex justify-between items-center mb-2">
@@ -533,356 +651,8 @@ export default function SettingsModal({
                   </div>
                 </div>
 
-                {/* Olivia Dynamic Anime Voice Acting Studio */}
-                <div className="p-4 rounded-2xl bg-gradient-to-br from-pink-500/10 via-fuchsia-500/10 to-purple-500/10 border border-pink-500/30 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-xs font-bold uppercase tracking-wider text-pink-300 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-                        Olivia Anime Voice Acting Studio
-                      </h4>
-                      <p className="text-[11px] text-white/65 mt-0.5">
-                        Consistent original female voice acting across Kawaii, Tsundere, Playful, Shy, Romantic, Excited, Dramatic &amp; Mischievous styles.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOliviaStyle("auto");
-                        setStoredOliviaVoiceStyle("auto");
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all shrink-0 ${
-                        oliviaStyle === "auto"
-                          ? "bg-pink-500 text-white border-pink-400 shadow-[0_0_12px_rgba(236,72,153,0.5)]"
-                          : "bg-white/5 text-white/70 border-white/10 hover:bg-white/10"
-                      }`}
-                    >
-                      Auto Dynamic
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    {getAllOliviaVoiceProfiles().map((prof) => {
-                      const isPinned = oliviaStyle === prof.style;
-                      const isAuditioning = auditioningOliviaStyle === prof.style;
-                      return (
-                        <div
-                          key={prof.style}
-                          className={`p-2.5 rounded-xl border transition-all flex items-center justify-between gap-2 ${
-                            isPinned
-                              ? "bg-pink-500/20 border-pink-400/70"
-                              : "bg-black/30 border-white/10 hover:border-white/25"
-                          }`}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setOliviaStyle(prof.style);
-                              setStoredOliviaVoiceStyle(prof.style);
-                            }}
-                            className="text-left flex-1 min-w-0"
-                          >
-                            <div className="text-xs font-bold text-white flex items-center gap-1.5">
-                              <span>{prof.label}</span>
-                              {isPinned && (
-                                <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-pink-500/30 text-pink-200">
-                                  PINNED
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[10px] text-white/55 truncate">{prof.description}</p>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={Boolean(auditioningOliviaStyle)}
-                            onClick={async () => {
-                              stopAllPCM();
-                              setAuditioningOliviaStyle(prof.style);
-                              try {
-                                const res = await getNexaAudioWithMetadata(
-                                  prof.sampleLine,
-                                  oliviaCreatorConfig.voiceName,
-                                  false,
-                                  {
-                                    personalityId: "oliviya",
-                                    oliviaStyle: prof.style as ResolvedOliviaVoiceStyle,
-                                  }
-                                );
-                                if (res.audioData) {
-                                  await playPCM(
-                                    res.audioData,
-                                    1.5,
-                                    voicePitch * (res.pitchFactor || 1.0),
-                                    res.playbackSpeed || 1.0
-                                  );
-                                }
-                              } finally {
-                                setAuditioningOliviaStyle(null);
-                              }
-                            }}
-                            className="p-1.5 rounded-lg bg-pink-500/20 hover:bg-pink-500/35 border border-pink-500/40 text-pink-200 transition-colors shrink-0"
-                            title={`Audition Olivia (${prof.label})`}
-                          >
-                            {isAuditioning ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5" />
-                            )}
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Olivia Creator Personality & Delivery Config */}
-                  <div className="pt-3 border-t border-pink-500/20 space-y-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <h5 className="text-xs font-bold text-pink-200">
-                          Olivia Creator Personality &amp; Voice Config
-                        </h5>
-                        <p className="text-[10px] text-white/55">
-                          Normalized balance:{" "}
-                          {(() => {
-                            const b = getNormalizedBalance(oliviaCreatorConfig);
-                            return `${b.cute}% Cute • ${b.naughty}% Naughty • ${b.playful}% Playful`;
-                          })()}
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setOliviaCreatorConfig(resetOliviaCreatorConfig())}
-                        className="px-2 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-[10px] font-mono text-white/75 transition-colors"
-                      >
-                        Reset 30/35/35
-                      </button>
-                    </div>
-
-                    {/* Personality Balance Sliders */}
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-pink-200 font-semibold">Cute</span>
-                          <span className="font-mono text-white/80">{oliviaCreatorConfig.cutePercent}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={oliviaCreatorConfig.cutePercent}
-                          onChange={(e) => handleUpdateOliviaCreator({ cutePercent: Number(e.target.value) })}
-                          className="w-full accent-pink-400 cursor-pointer"
-                        />
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-rose-200 font-semibold">Naughty</span>
-                          <span className="font-mono text-white/80">{oliviaCreatorConfig.naughtyPercent}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={oliviaCreatorConfig.naughtyPercent}
-                          onChange={(e) => handleUpdateOliviaCreator({ naughtyPercent: Number(e.target.value) })}
-                          className="w-full accent-rose-400 cursor-pointer"
-                        />
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-purple-200 font-semibold">Playful</span>
-                          <span className="font-mono text-white/80">{oliviaCreatorConfig.playfulPercent}</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={oliviaCreatorConfig.playfulPercent}
-                          onChange={(e) => handleUpdateOliviaCreator({ playfulPercent: Number(e.target.value) })}
-                          className="w-full accent-purple-400 cursor-pointer"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Voice Identity, Pitch, Speed & Hinglish Mix */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <label className="text-[10px] font-mono uppercase text-white/60 block">
-                          Olivia Voice Identity
-                        </label>
-                        <select
-                          value={oliviaCreatorConfig.voiceName}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({
-                              voiceName: e.target.value as OliviaCreatorConfig["voiceName"],
-                            })
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg bg-black/60 border border-white/15 text-xs text-white outline-none"
-                        >
-                          {VOICE_PRESETS.map((vp) => (
-                            <option key={vp.id} value={vp.id}>
-                              {vp.name} ({vp.gender})
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <label className="text-[10px] font-mono uppercase text-white/60 block">
-                          Hinglish / English Style
-                        </label>
-                        <select
-                          value={oliviaCreatorConfig.hinglishMix}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({
-                              hinglishMix: e.target.value as OliviaCreatorConfig["hinglishMix"],
-                            })
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg bg-black/60 border border-white/15 text-xs text-white outline-none"
-                        >
-                          <option value="balanced">Balanced Natural Hinglish + English</option>
-                          <option value="heavy_hinglish">Heavy Urban Hinglish</option>
-                          <option value="english_dominant">English Dominant + Light Hinglish</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-white/75">Olivia Base Pitch</span>
-                          <span className="font-mono text-pink-300">{oliviaCreatorConfig.basePitch.toFixed(2)}x</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.85}
-                          max={1.25}
-                          step={0.01}
-                          value={oliviaCreatorConfig.basePitch}
-                          onChange={(e) => handleUpdateOliviaCreator({ basePitch: Number(e.target.value) })}
-                          className="w-full accent-pink-400 cursor-pointer"
-                        />
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <div className="flex justify-between text-[11px]">
-                          <span className="text-white/75">Olivia Speech Speed</span>
-                          <span className="font-mono text-pink-300">{oliviaCreatorConfig.baseSpeed.toFixed(2)}x</span>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.85}
-                          max={1.25}
-                          step={0.01}
-                          value={oliviaCreatorConfig.baseSpeed}
-                          onChange={(e) => handleUpdateOliviaCreator({ baseSpeed: Number(e.target.value) })}
-                          className="w-full accent-pink-400 cursor-pointer"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Expression & Behavior Toggles */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                      <label className="flex items-center justify-between p-2.5 rounded-xl bg-black/35 border border-white/10 cursor-pointer">
-                        <span className="text-white/80">Chat Action Cues (*giggles*)</span>
-                        <input
-                          type="checkbox"
-                          checked={oliviaCreatorConfig.enableActionDescriptions}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({ enableActionDescriptions: e.target.checked })
-                          }
-                          className="w-4 h-4 accent-pink-500"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between p-2.5 rounded-xl bg-black/35 border border-white/10 cursor-pointer">
-                        <span className="text-white/80">Japanese Expressions</span>
-                        <input
-                          type="checkbox"
-                          checked={oliviaCreatorConfig.enableJapaneseExpressions}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({ enableJapaneseExpressions: e.target.checked })
-                          }
-                          className="w-4 h-4 accent-pink-500"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between p-2.5 rounded-xl bg-black/35 border border-white/10 cursor-pointer">
-                        <span className="text-white/80">Auto Serious Adaptation</span>
-                        <input
-                          type="checkbox"
-                          checked={oliviaCreatorConfig.seriousModeAutoAdapt}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({ seriousModeAutoAdapt: e.target.checked })
-                          }
-                          className="w-4 h-4 accent-pink-500"
-                        />
-                      </label>
-                      <label className="flex items-center justify-between p-2.5 rounded-xl bg-black/35 border border-white/10 cursor-pointer">
-                        <span className="text-white/80">Expressive TTS Voice Acting</span>
-                        <input
-                          type="checkbox"
-                          checked={oliviaCreatorConfig.expressiveTtsEnabled}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({ expressiveTtsEnabled: e.target.checked })
-                          }
-                          className="w-4 h-4 accent-pink-500"
-                        />
-                      </label>
-                    </div>
-
-                    {/* Signature Phrase & Custom Creator Directives */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <label className="text-[10px] font-mono uppercase text-white/60 block">
-                          Signature Phrase
-                        </label>
-                        <input
-                          type="text"
-                          value={oliviaCreatorConfig.signaturePhrase}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({ signaturePhrase: e.target.value })
-                          }
-                          placeholder="Ollie Baby!"
-                          className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white outline-none focus:border-pink-400"
-                        />
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                        <label className="text-[10px] font-mono uppercase text-white/60 block">
-                          Action Cue Frequency
-                        </label>
-                        <select
-                          value={oliviaCreatorConfig.actionFrequency}
-                          onChange={(e) =>
-                            handleUpdateOliviaCreator({
-                              actionFrequency: e.target.value as OliviaCreatorConfig["actionFrequency"],
-                            })
-                          }
-                          className="w-full px-2 py-1.5 rounded-lg bg-black/60 border border-white/15 text-xs text-white outline-none"
-                        >
-                          <option value="minimal">Minimal</option>
-                          <option value="occasional">Occasional (Recommended)</option>
-                          <option value="expressive">Expressive</option>
-                        </select>
-                      </div>
-                    </div>
-
-                    <div className="p-2.5 rounded-xl bg-black/35 border border-white/10 space-y-1">
-                      <label className="text-[10px] font-mono uppercase text-white/60 block">
-                        Creator Custom Character Directives (Optional)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={oliviaCreatorConfig.customDirectives}
-                        onChange={(e) =>
-                          handleUpdateOliviaCreator({ customDirectives: e.target.value })
-                        }
-                        placeholder="Add custom rules for Olivia's voice, tone, expressions, or behavior..."
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-xs text-white placeholder-white/35 outline-none focus:border-pink-400 resize-none"
-                      />
-                    </div>
-                  </div>
-                </div>
-
                 <div className="p-3 rounded-xl bg-cyan-950/30 border border-cyan-500/20 text-xs text-cyan-200/80 leading-relaxed">
-                  ✨ Voice selection directly updates Gemini Live API and Expressive TTS Voice Design engines. Pitch and speed inflection adapt dynamically without changing Olivia&apos;s core voice identity.
+                  ✨ Voice selection directly updates Gemini Live API and TTS engines. Pitch scaling uses Web Audio API real-time playback rates.
                 </div>
               </div>
             )}
@@ -1209,354 +979,68 @@ export default function SettingsModal({
               </div>
             )}
 
-            {/* Language Calibration & Isolated Knowledge Tab */}
-            {activeTab === "language" && (
+            {/* API Key Tab */}
+            {activeTab === "api_key" && (
               <div className="space-y-4">
-                <div className="p-4 rounded-xl bg-emerald-950/30 border border-emerald-500/30 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
-                      <Languages className="w-4 h-4" />
-                      Language & Profanity Calibration (All {getAllPersonalities().length} Personalities)
-                    </span>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                      SQLite Synced
-                    </span>
+                <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2">
+                  <div className="flex items-center gap-2 text-amber-300 font-semibold text-xs">
+                    <Key className="w-4 h-4 text-amber-400" />
+                    <span>Gemini API Intelligence Key</span>
                   </div>
-
-                  <div>
-                    <label className="text-[11px] text-white/60 block mb-1">
-                      Target Personality Profile ({getPersonalityById(selectedLangPersonaId).shortName})
-                    </label>
-                    <select
-                      value={selectedLangPersonaId}
-                      onChange={(e) => {
-                        const nextId = e.target.value;
-                        setSelectedLangPersonaId(nextId);
-                        loadLanguageAndKnowledge(nextId);
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-white text-xs outline-none"
-                    >
-                      {getAllPersonalities().map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.shortName}) {p.id === personalityMode ? "• ACTIVE" : ""}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                    <div>
-                      <label className="text-[11px] text-white/60 block mb-1">Language Register</label>
-                      <select
-                        value={langRegister}
-                        onChange={async (e) => {
-                          const reg = e.target.value as LanguageRegister;
-                          setLangRegister(reg);
-                          await languageConfigService.updateConfig(selectedLangPersonaId, { languageRegister: reg });
-                          setLangConfigVersion((v) => v + 1);
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-white text-xs outline-none"
-                      >
-                        <option value="professional">Professional / Crisp</option>
-                        <option value="friendly">Warm / Friendly</option>
-                        <option value="playful">Playful / Cheeky</option>
-                        <option value="casual">Casual Hinglish</option>
-                        <option value="slang">Urban Slang / Desi Banter</option>
-                        <option value="mild_profanity">Edgy Casual</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="text-[11px] text-white/60 block mb-1">Profanity Intensity (0–3)</label>
-                      <select
-                        value={profanityLevel}
-                        onChange={async (e) => {
-                          const lvl = Number(e.target.value) as ProfanityLevel;
-                          setProfanityLevel(lvl);
-                          await languageConfigService.updateConfig(selectedLangPersonaId, { profanityLevel: lvl });
-                          setLangConfigVersion((v) => v + 1);
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-lg bg-black/50 border border-white/15 text-white text-xs outline-none"
-                      >
-                        <option value={0}>0 — Clean Only</option>
-                        <option value={1}>1 — Playful / Mild</option>
-                        <option value={2}>2 — Bold Banter</option>
-                        <option value={3}>3 — Unfiltered Casual Adult</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  <label className="flex items-center justify-between pt-1 cursor-pointer text-xs">
-                    <span className="text-white/80">Allow Desi/Hinglish Slang & Meme Banter</span>
-                    <input
-                      type="checkbox"
-                      checked={allowSlang}
-                      onChange={async (e) => {
-                        const checked = e.target.checked;
-                        setAllowSlang(checked);
-                        await languageConfigService.updateConfig(selectedLangPersonaId, { allowSlang: checked });
-                        setLangConfigVersion((v) => v + 1);
-                      }}
-                      className="w-4 h-4 accent-emerald-500"
-                    />
-                  </label>
-
-                  {selectedLangPersonaId === "oliviya" && (
-                    <div className="p-2.5 rounded-lg bg-pink-500/10 border border-pink-400/30 text-[11px] text-pink-200/90 leading-snug">
-                      Oliviya Calibration: Levels 0–3 adjust her bold flirting, mature teasing, and playful adult banter while keeping non-explicit boundaries active.
-                    </div>
-                  )}
-
-                  <div key={langConfigVersion} className="pt-2 border-t border-white/10">
-                    <div className="text-[10px] font-mono uppercase text-white/50 mb-1.5">
-                      Active Calibration Matrix ({getAllPersonalities().length} Profiles)
-                    </div>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 max-h-28 overflow-y-auto pr-1">
-                      {getAllPersonalities().map((p) => {
-                        const pCfg = languageConfigService.getConfig(p.id);
-                        return (
-                          <button
-                            key={p.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedLangPersonaId(p.id);
-                              loadLanguageAndKnowledge(p.id);
-                            }}
-                            className={`text-left px-2 py-1 rounded-md border text-[10px] font-mono transition-colors cursor-pointer ${
-                              selectedLangPersonaId === p.id
-                                ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200"
-                                : "bg-black/30 border-white/10 text-white/65 hover:text-white"
-                            }`}
-                          >
-                            <div className="truncate font-semibold">{p.shortName}</div>
-                            <div className="text-[9px] text-white/50 truncate">
-                              {pCfg.languageRegister} • P{pCfg.profanityLevel}
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  <p className="text-[10px] text-white/50">
-                    Strict guardrails remain active across all levels: zero hate speech, slurs, harassment, or explicit pornographic generation.
+                  <p className="text-xs text-white/70 leading-relaxed">
+                    By default, NEXA uses the system API key attached to the environment. If your project touches the free tier daily token limit or requests-per-day quota, you can paste your own personal Google AI Studio API key here to bypass any limits instantly.
                   </p>
                 </div>
 
-                {/* Isolated Persona Knowledge */}
-                <div className="p-4 rounded-xl bg-white/5 border border-white/10 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-cyan-300">
-                      <Globe className="w-4 h-4" />
-                      <span>Isolated Knowledge ({selectedLangPersonaId})</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        disabled={isRefreshingKnowledge}
-                        onClick={async () => {
-                          setIsRefreshingKnowledge(true);
-                          setKnowledgeRefreshMsg("");
-                          const res = await knowledgeClientService.refreshNow(selectedLangPersonaId);
-                          setKnowledgeRefreshMsg(res.message || res.status);
-                          await loadLanguageAndKnowledge(selectedLangPersonaId);
-                          setIsRefreshingKnowledge(false);
-                        }}
-                        className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${isRefreshingKnowledge ? "animate-spin" : ""}`} />
-                        <span>Sync Domain</span>
-                      </button>
-                      <button
-                        disabled={isRefreshingKnowledge}
-                        onClick={async () => {
-                          setIsRefreshingKnowledge(true);
-                          const res = await knowledgeClientService.refreshNow("meme_culture");
-                          setKnowledgeRefreshMsg(res.message || res.status);
-                          await loadLanguageAndKnowledge(selectedLangPersonaId);
-                          setIsRefreshingKnowledge(false);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-purple-500/20 hover:bg-purple-500/30 text-purple-300 border border-purple-500/30 text-[11px] font-semibold cursor-pointer disabled:opacity-50"
-                      >
-                        Sync Memes
-                      </button>
-                    </div>
+                <div className="space-y-2">
+                  <label className="text-xs font-semibold text-white/80 block">
+                    Custom Gemini API Key
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="password"
+                      value={customApiKey}
+                      onChange={(e) => setCustomApiKey(e.target.value)}
+                      placeholder="AIzaSy..."
+                      className="flex-1 px-3 py-2 text-xs bg-black/40 border border-white/10 focus:border-amber-400/60 rounded-xl text-white outline-none font-mono"
+                    />
+                    <button
+                      onClick={() => {
+                        const trimmed = customApiKey.trim();
+                        if (trimmed) {
+                          localStorage.setItem("nexa_custom_gemini_api_key", trimmed);
+                        } else {
+                          localStorage.removeItem("nexa_custom_gemini_api_key");
+                        }
+                        setKeySavedMessage(true);
+                        setTimeout(() => setKeySavedMessage(false), 2500);
+                      }}
+                      className="px-4 py-2 text-xs font-bold rounded-xl bg-amber-500 hover:bg-amber-400 text-black shadow-md transition-all cursor-pointer"
+                    >
+                      {keySavedMessage ? "Saved!" : "Save Key"}
+                    </button>
                   </div>
-
-                  {knowledgeRefreshMsg && (
-                    <div className="text-[11px] px-2.5 py-1.5 rounded-lg bg-black/40 border border-cyan-500/30 text-cyan-200">
-                      {knowledgeRefreshMsg}
-                    </div>
-                  )}
-
-                  {knowledgeEntries.length === 0 ? (
-                    <div className="text-[11px] text-white/50 py-2">
-                      No domain entries synced yet for this personality. Background scheduler updates domains automatically or click Sync Domain.
-                    </div>
-                  ) : (
-                    <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
-                      {knowledgeEntries.map((entry) => (
-                        <div key={entry.id} className="p-2.5 rounded-lg bg-black/40 border border-white/10 text-[11px]">
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="font-semibold text-white">{entry.topic}</span>
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300">
-                              v{entry.version} • {entry.verificationStatus}
-                            </span>
-                          </div>
-                          <p className="text-white/70 leading-snug">{entry.summary}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-
-                  {knowledgeLogs.length > 0 && (
-                    <div className="pt-2 border-t border-white/10">
-                      <div className="text-[10px] font-mono uppercase text-white/50 mb-1">Recent Scheduler Logs</div>
-                      <div className="space-y-1 max-h-24 overflow-y-auto">
-                        {knowledgeLogs.slice(0, 5).map((log) => (
-                          <div key={log.id} className="text-[10px] font-mono text-white/60 flex justify-between gap-2">
-                            <span className="truncate">[{log.personalityId}] {log.message}</span>
-                            <span className="shrink-0 text-white/40">{new Date(log.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Audit Log & SQLite API Telemetry Tab */}
-            {activeTab === "audit" && (
-              <div className="space-y-4">
-                {/* SQLite API Telemetry Card */}
-                <div className="p-4 rounded-xl bg-cyan-950/25 border border-cyan-500/30 space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="text-xs font-bold text-cyan-300 flex items-center gap-1.5">
-                      <Activity className="w-4 h-4" />
-                      <span>SQLite API Usage, Latency & Cost Telemetry</span>
-                    </div>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        onClick={() => loadAuditAndTelemetry().catch(() => {})}
-                        className="text-[11px] px-2 py-1 rounded bg-white/10 hover:bg-white/20 text-white/80 cursor-pointer"
-                      >
-                        Refresh
-                      </button>
-                      <button
-                        onClick={async () => {
-                          await clearApiTelemetry();
-                          await loadAuditAndTelemetry();
-                        }}
-                        className="text-[11px] px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 text-rose-300 cursor-pointer"
-                      >
-                        Clear
-                      </button>
-                    </div>
-                  </div>
-
-                  {apiTelemetrySummary && (
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
-                      <div className="p-2 rounded-lg bg-black/40 border border-white/10">
-                        <div className="text-white/40 text-[10px]">Calls (OK / Err / 429)</div>
-                        <div className="text-white font-bold">
-                          {apiTelemetrySummary.totalCalls} ({apiTelemetrySummary.successCalls}/{apiTelemetrySummary.errorCalls}/{apiTelemetrySummary.quotaLimitedCalls})
-                        </div>
-                      </div>
-                      <div className="p-2 rounded-lg bg-black/40 border border-white/10">
-                        <div className="text-white/40 text-[10px]">Avg Latency</div>
-                        <div className="text-cyan-300 font-bold">{apiTelemetrySummary.avgLatencyMs} ms</div>
-                      </div>
-                      <div className="p-2 rounded-lg bg-black/40 border border-white/10">
-                        <div className="text-white/40 text-[10px]">Verified Tokens</div>
-                        <div className="text-emerald-300 font-bold">{apiTelemetrySummary.totalTokens.toLocaleString()}</div>
-                      </div>
-                      <div className="p-2 rounded-lg bg-black/40 border border-white/10">
-                        <div className="text-white/40 text-[10px]">Estimated Cost</div>
-                        <div className="text-amber-300 font-bold">
-                          {apiTelemetrySummary.knownCostUsd !== null
-                            ? `$${apiTelemetrySummary.knownCostUsd.toFixed(6)}`
-                            : "Pricing N/A"}
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {apiTelemetryRecent.length === 0 ? (
-                    <div className="text-[11px] text-white/50 py-2">
-                      No API telemetry recorded yet. Gemini chat, generate, TTS, and search requests log here automatically.
-                    </div>
-                  ) : (
-                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
-                      {apiTelemetryRecent.slice(0, 20).map((item) => (
-                        <div key={item.id} className="p-2 rounded-lg bg-black/40 border border-white/10 text-[11px] font-mono">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-cyan-300 font-semibold truncate">
-                              {item.endpoint} • {item.model}
-                            </span>
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                              item.status === "success"
-                                ? "bg-emerald-500/20 text-emerald-300"
-                                : item.status === "quota_limited"
-                                  ? "bg-amber-500/20 text-amber-300"
-                                  : "bg-rose-500/20 text-rose-300"
-                            }`}>
-                              {item.status.toUpperCase()} • {item.latencyMs}ms
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between gap-2 text-[10px] text-white/55 mt-0.5">
-                            <span>
-                              Tokens: {item.totalTokens !== null ? item.totalTokens : "unavailable"}
-                              {item.fallbackUsed ? ` • Fallback (${item.attemptCount} tries)` : ""}
-                            </span>
-                            <span>
-                              {item.estimatedCostUsd !== null
-                                ? `$${item.estimatedCostUsd.toFixed(6)}`
-                                : item.costStatus === "pricing_unavailable"
-                                  ? "Cost: N/A (preview pricing unverified)"
-                                  : `Cost: ${item.costStatus}`}
-                            </span>
-                          </div>
-                          {item.errorMessage && (
-                            <div className="text-[10px] text-rose-300 truncate mt-0.5">{item.errorMessage}</div>
-                          )}
-                        </div>
-                      ))}
-                    </div>
+                  {customApiKey && (
+                    <button
+                      onClick={() => {
+                        setCustomApiKey("");
+                        localStorage.removeItem("nexa_custom_gemini_api_key");
+                        setKeySavedMessage(true);
+                        setTimeout(() => setKeySavedMessage(false), 2500);
+                      }}
+                      className="text-[11px] text-rose-400 hover:text-rose-300 underline cursor-pointer"
+                    >
+                      Clear custom key & use default
+                    </button>
                   )}
                 </div>
 
-                {/* Action Audit Log Section */}
-                <div className="flex items-center justify-between">
-                  <div className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <FileText className="w-4 h-4" />
-                    <span>Action Confirmation & Memory Audit Trail</span>
-                  </div>
+                <div className="p-3 bg-white/5 border border-white/10 rounded-xl text-[11px] text-white/60 space-y-1">
+                  <span className="font-semibold text-white/80">Tip:</span>
+                  <p>
+                    Get a free API key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer" className="text-cyan-400 hover:underline">aistudio.google.com/apikey</a>. Keys stored locally are only kept in your own browser's secure storage.
+                  </p>
                 </div>
-
-                {auditLogs.length === 0 ? (
-                  <div className="p-5 text-center text-xs text-white/50 border border-dashed border-white/10 rounded-xl">
-                    No sensitive action logs recorded yet. Deletions, imports, WhatsApp dispatches, and CLI confirmations are tracked here.
-                  </div>
-                ) : (
-                  <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
-                    {auditLogs.map((log) => (
-                      <div key={log.id} className="p-3 rounded-xl bg-white/5 border border-white/10 text-xs">
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <span className="font-mono font-bold text-cyan-300">{log.actionType}</span>
-                          <span className={`text-[10px] font-mono px-2 py-0.5 rounded ${
-                            log.status === "rejected" || log.status === "failed"
-                              ? "bg-rose-500/20 text-rose-300"
-                              : "bg-emerald-500/20 text-emerald-300"
-                          }`}>
-                            {log.status.toUpperCase()} {log.confirmedByUser ? "• CONFIRMED" : ""}
-                          </span>
-                        </div>
-                        <div className="text-white/80">{log.details || log.target}</div>
-                        <div className="text-[10px] text-white/40 mt-1 font-mono">{new Date(log.timestamp).toLocaleString()}</div>
-                      </div>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </div>

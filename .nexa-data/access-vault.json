@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-04T19:04:37.961Z",
+  "settings": [
+    {
+      "key": "invite_signing_secret",
+      "value": "9edfe5a074d9517e5f0e1bf2e9a4ff449fff7a6fda834ba7b4efc365ccca294e",
+      "updatedAt": "2026-12-04T19:01:55.182Z"
+    }
+  ],
+  "invites": []
+}

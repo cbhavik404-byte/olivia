@@ -32,11 +32,11 @@ export function stripStageDirectionsAndCues(
 
   // 2. Remove bracketed mood, tone, or stage cues
   text = text.replace(
-    /\[(SASSY|DRAMATIC|HAPPY|SHY|FLATTERED|ANALYTICAL|VISIONARY|VIOLATION|CONFIDENT|SARCASTIC|TEASING)\]/gi,
+    /\[(SASSY|DRAMATIC|HAPPY|SHY|FLATTERED|ANALYTICAL|VISIONARY|VIOLATION|CONFIDENT|SARCASTIC|TEASING|ANGRY|FURIOUS|CRYING|SOBBING|TEARFUL|SAD|HEARTBROKEN|EXCITED|JOYFUL|INTIMATE)\]/gi,
     ""
   );
   text = text.replace(
-    /\[(?:dramatically\s+|softly\s+|gently\s+|loudly\s+|playfully\s+|deep\s+)?(?:sighs|smirks|rolls\s+eyes|giggles|chuckles|laughs|gasps|whispers|smiles|winks|clears\s+throat|pauses|pause|crying|sobs|blushes|pouts|jumps|inhale|inhales|exhale|exhales|breathes|breath)[^\]]*\]/gi,
+    /\[(?:dramatically\s+|softly\s+|gently\s+|loudly\s+|playfully\s+|deep\s+)?(?:sighs|smirks|rolls\s+eyes|giggles|chuckles|laughs|gasps|whispers|smiles|winks|clears\s+throat|pauses|pause|crying|sobs|sobbing|weeping|sniffles|blushes|pouts|jumps|inhale|inhales|exhale|exhales|breathes|breath)[^\]]*\]/gi,
     ""
   );
 

@@ -1,8 +1,7 @@
-// Server-side Gemini API client proxy
-// Routes all Gemini calls through the Node.js/Express server so no API keys or raw SDK calls run in browser.
+import { apiFetch, getStoredSessionToken } from "./accessService";
+import { GEMINI_MODELS } from "../config/modelRegistry";
 
 export function getGeminiApiKey(): string {
-  // Always returns an active token identifier indicating server-managed key is operational
   return "server-managed-gemini-key";
 }
 
@@ -16,9 +15,9 @@ export function getGeminiClient(): any {
   cachedProxyClient = {
     models: {
       generateContent: async ({ model, contents, config }: any) => {
-        const res = await fetch('/api/gemini/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        const res = await apiFetch("/api/gemini/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model, contents, config }),
         });
 
@@ -29,16 +28,16 @@ export function getGeminiClient(): any {
 
         const data = await res.json();
         return {
-          text: data.text || '',
+          text: data.text || "",
           candidates: data.candidates || [],
           usageMetadata: data.usageMetadata,
         };
       },
 
       generateContentStream: async function* ({ model, contents, config }: any) {
-        const res = await fetch('/api/gemini/generate', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        const res = await apiFetch("/api/gemini/generate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ model, contents, config }),
         });
 
@@ -49,7 +48,7 @@ export function getGeminiClient(): any {
 
         const data = await res.json();
         yield {
-          text: data.text || '',
+          text: data.text || "",
           candidates: data.candidates || [],
         };
       },
@@ -58,12 +57,11 @@ export function getGeminiClient(): any {
     chats: {
       create: ({ model, config, history }: any) => {
         const internalHistory = [...(history || [])];
-
         return {
           sendMessage: async ({ message }: any) => {
-            const res = await fetch('/api/gemini/chat', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
+            const res = await apiFetch("/api/gemini/chat", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 model,
                 message,
@@ -78,15 +76,13 @@ export function getGeminiClient(): any {
             }
 
             const data = await res.json();
-            const replyText = data.text || '';
-
-            // Update rolling history
+            const replyText = data.text || "";
             internalHistory.push({
-              role: 'user',
-              parts: [{ text: typeof message === 'string' ? message : JSON.stringify(message) }],
+              role: "user",
+              parts: [{ text: typeof message === "string" ? message : JSON.stringify(message) }],
             });
             internalHistory.push({
-              role: 'model',
+              role: "model",
               parts: [{ text: replyText }],
             });
 
@@ -102,14 +98,15 @@ export function getGeminiClient(): any {
     live: {
       connect: async ({ model, config, callbacks }: any) => {
         return new Promise((resolve, reject) => {
-          const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-          const wsUrl = `${protocol}//${window.location.host}/api/live-ws`;
+          const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+          const sess = getStoredSessionToken();
+          const qs = sess ? `?session=${encodeURIComponent(sess)}` : "";
+          const wsUrl = `${protocol}//${window.location.host}/api/live-ws${qs}`;
           let ws: WebSocket;
 
           try {
             ws = new WebSocket(wsUrl);
           } catch (wsErr) {
-            console.error('[Live WebSocket Init Error]:', wsErr);
             reject(wsErr);
             return;
           }
@@ -126,20 +123,43 @@ export function getGeminiClient(): any {
             }
           };
 
+          const liveSessionBridge = {
+            sendRealtimeInput: (data: any) => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "realtimeInput", data }));
+              }
+            },
+            sendClientContent: (data: any) => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "clientContent", data }));
+              }
+            },
+            sendToolResponse: (data: any) => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify({ type: "toolResponse", data }));
+              }
+            },
+            close: () => {
+              isManualClose = true;
+              clearPing();
+              try {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify({ type: "close" }));
+                }
+                if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                  ws.close(1000, "Client closed session");
+                }
+              } catch {}
+            },
+          };
+
           ws.onopen = () => {
-            console.log('[Client Live WebSocket] Connected to server bridge, sending session init...');
-            ws.send(
-              JSON.stringify({
-                type: 'init',
-                model,
-                config,
-              })
-            );
+            ws.send(JSON.stringify({ type: "init", model, config }));
             pingTimer = setInterval(() => {
               if (ws.readyState === WebSocket.OPEN && !isManualClose) {
                 try {
-                  ws.send(JSON.stringify({ type: 'ping' }));
-                } catch (_) {}
+                  ws.send(JSON.stringify({ type: "ping" }));
+                } catch {}
               }
             }, 20000);
           };
@@ -147,10 +167,8 @@ export function getGeminiClient(): any {
           ws.onmessage = (event) => {
             try {
               const payload = JSON.parse(event.data);
-
-              if (payload.type === 'pong') {
-                return;
-              } else if (payload.type === 'ready' || payload.type === 'open') {
+              if (payload.type === "pong") return;
+              if (payload.type === "ready" || payload.type === "open") {
                 if (!isResolved) {
                   isResolved = true;
                   resolve(liveSessionBridge);
@@ -159,34 +177,25 @@ export function getGeminiClient(): any {
                   hasFiredOpen = true;
                   callbacks?.onopen?.();
                 }
-              } else if (payload.type === 'serverMessage') {
+              } else if (payload.type === "serverMessage") {
                 callbacks?.onmessage?.(payload.data);
-              } else if (payload.type === 'close') {
+              } else if (payload.type === "close") {
                 clearPing();
-                if (!isManualClose) {
-                  callbacks?.onclose?.(payload);
-                }
-              } else if (payload.type === 'error') {
-                const errObj = new Error(payload.error || 'Live session server error');
+                if (!isManualClose) callbacks?.onclose?.(payload);
+              } else if (payload.type === "error") {
+                const errObj = new Error(payload.error || "Live session server error");
                 if (!isResolved) {
                   isResolved = true;
                   reject(errObj);
                 }
-                if (!isManualClose) {
-                  callbacks?.onerror?.(errObj);
-                }
+                if (!isManualClose) callbacks?.onerror?.(errObj);
               }
-            } catch (parseErr) {
-              console.warn('[Client Live WebSocket Parse Notice]:', parseErr);
-            }
+            } catch {}
           };
 
           ws.onclose = (event) => {
             clearPing();
-            console.log('[Client Live WebSocket] Closed by server');
-            if (!isManualClose) {
-              callbacks?.onclose?.(event);
-            }
+            if (!isManualClose) callbacks?.onclose?.(event);
           };
 
           ws.onerror = (err: any) => {
@@ -198,47 +207,16 @@ export function getGeminiClient(): any {
               }
               return;
             }
-            const readableMessage =
-              err && typeof err === 'object' && 'message' in err && err.message
+            const msg =
+              err && typeof err === "object" && "message" in err && err.message
                 ? String(err.message)
-                : 'Live WebSocket connection interrupted (auto-recovering)';
-            const normalizedErr = new Error(readableMessage);
-            console.warn('[Client Live WebSocket Notice]:', readableMessage);
+                : "Live WebSocket connection interrupted";
+            const normalizedErr = new Error(msg);
             if (!isResolved) {
               isResolved = true;
               reject(normalizedErr);
             }
             callbacks?.onerror?.(normalizedErr);
-          };
-
-          const liveSessionBridge = {
-            sendRealtimeInput: (data: any) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'realtimeInput', data }));
-              }
-            },
-            sendClientContent: (data: any) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'clientContent', data }));
-              }
-            },
-            sendToolResponse: (data: any) => {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'toolResponse', data }));
-              }
-            },
-            close: () => {
-              isManualClose = true;
-              clearPing();
-              try {
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(JSON.stringify({ type: 'close' }));
-                }
-                if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-                  ws.close(1000, 'Client closed session');
-                }
-              } catch (_) {}
-            },
           };
         });
       },
@@ -246,4 +224,69 @@ export function getGeminiClient(): any {
   };
 
   return cachedProxyClient;
+}
+
+export async function generateStudioImage(params: {
+  prompt: string;
+  mode?: "image" | "thumbnail";
+  aspectRatio?: string;
+  autoEnhance?: boolean;
+  referenceImages?: Array<{ data: string; mimeType: string }>;
+}): Promise<{
+  ok: boolean;
+  imageUrl?: string;
+  enhancedPrompt?: string;
+  error?: string;
+}> {
+  let finalPrompt = String(params.prompt || "").trim();
+  if (!finalPrompt) {
+    return { ok: false, error: "Please provide a prompt first." };
+  }
+
+  let enhancedPrompt: string | undefined;
+  if (params.autoEnhance) {
+    try {
+      const client = getGeminiClient();
+      const enhanceRes = await client.models.generateContent({
+        model: GEMINI_MODELS.TEXT_FAST,
+        contents: `Enhance this ${params.mode === "thumbnail" ? "YouTube thumbnail" : "image"} prompt into a vivid, crisp visual prompt under 80 words without explanations:\n\n${finalPrompt}`,
+      });
+      const candidate = String(enhanceRes.text || "").trim();
+      if (candidate.length > 10) {
+        enhancedPrompt = candidate;
+        finalPrompt = candidate;
+      }
+    } catch {}
+  }
+
+  try {
+    const resp = await apiFetch("/api/gemini/image", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        prompt: finalPrompt,
+        aspectRatio: params.aspectRatio || "1:1",
+        referenceImages: params.referenceImages || [],
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok || !data.imageDataUrl) {
+      return {
+        ok: false,
+        enhancedPrompt,
+        error: data.error || `Image synthesis error (${resp.status})`,
+      };
+    }
+    return {
+      ok: true,
+      imageUrl: data.imageDataUrl,
+      enhancedPrompt,
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      enhancedPrompt,
+      error: err?.message || "Image generation failed",
+    };
+  }
 }

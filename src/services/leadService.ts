@@ -2,6 +2,7 @@ import { Type } from "@google/genai";
 import { LeadProspect, LeadSearchCriteria, OutreachStatus } from "../types";
 import { getGeminiClient } from "./aiClient";
 import { GEMINI_MODELS } from "../config/modelRegistry";
+import { extractJsonFromText } from "../utils/jsonHelper";
 
 export async function searchAndGenerateLeads(criteria: LeadSearchCriteria): Promise<LeadProspect[]> {
   const prompt = `You are an elite B2B Lead Generation and Outreach Intelligence Engine.
@@ -76,7 +77,10 @@ Return a valid JSON array of objects according to the schema.`;
       }
     });
 
-    const parsed = JSON.parse(response.text || "[]");
+    const parsed = extractJsonFromText<any[]>(response.text, []);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return generateFallbackLeads(criteria);
+    }
     const now = new Date().toISOString();
 
     return parsed.map((item: any, idx: number): LeadProspect => ({

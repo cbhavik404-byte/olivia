@@ -1,0 +1,51 @@
+name: Build Nexa Android APK & AAB into CRS Folder
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-android-crs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies & build web assets
+        run: |
+          npm install
+          npm run build
+          npx cap sync android
+
+      - name: Build Signed Release APK & AAB
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+
+      - name: Copy APK & AAB into CRS folder
+        run: |
+          mkdir -p CRS
+          cp android/app/build/outputs/apk/release/app-release.apk CRS/nexa-ai-assistant.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab CRS/nexa-ai-assistant.aab
+
+      - name: Upload CRS APK & AAB Artifacts (Free 1-Click Download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: CRS-Nexa-Android-APK-AAB
+          path: |
+            CRS/nexa-ai-assistant.apk
+            CRS/nexa-ai-assistant.aab
+            CRS/CRS-Release-Info.txt

@@ -126,7 +126,13 @@ export class AppLauncher {
       // Desktop / Mobile Web Fallback
       if (target.webFallback) {
         try {
-          window.open(target.webFallback, '_blank');
+          const link = document.createElement('a');
+          link.href = target.webFallback;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          document.body.appendChild(link);
+          link.click();
+          document.body.removeChild(link);
         } catch (err) {
           console.error("[AppLauncher] Failed to open web fallback:", err);
         }

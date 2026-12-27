@@ -26,16 +26,19 @@ export function processCommand(command: string, personalityMode: PersonalityMode
 
   // A. Complete Self-Description from Structured Capability Registry (Section 32 & 33)
   if (
-    lowerCmd === "what are you" ||
-    lowerCmd === "who are you" ||
-    lowerCmd === "what can you do" ||
-    lowerCmd === "tell me what you can do" ||
-    lowerCmd === "tell me your features" ||
-    lowerCmd === "what are your features" ||
-    lowerCmd === "list your capabilities" ||
-    lowerCmd.includes("tell me every feature") ||
-    lowerCmd.includes("every feature you have") ||
-    lowerCmd.includes("what exactly are you")
+    personalityMode !== "oliviya" &&
+    (
+      lowerCmd === "what are you" ||
+      lowerCmd === "who are you" ||
+      lowerCmd === "what can you do" ||
+      lowerCmd === "tell me what you can do" ||
+      lowerCmd === "tell me your features" ||
+      lowerCmd === "what are your features" ||
+      lowerCmd === "list your capabilities" ||
+      lowerCmd.includes("tell me every feature") ||
+      lowerCmd.includes("every feature you have") ||
+      lowerCmd.includes("what exactly are you")
+    )
   ) {
     return {
       action: capabilityRegistry.generateSelfDescription({ brief: false }),
@@ -219,6 +222,8 @@ export function processCommand(command: string, personalityMode: PersonalityMode
       : target.includes("news") ? "news_hub"
       : (target.includes("improvement") || target.includes("upgrade")) ? "self_improvement"
       : (target.includes("screen") || target.includes("audit")) ? "screen_audit"
+      : (target.includes("research loop") || target.includes("autonomous research")) ? "research_loops"
+      : (target.includes("briefing") || target.includes("morning brief") || target.includes("evening brief")) ? "briefings"
       : target;
     return {
       action: `Opening ${target} for you now.`,
@@ -445,7 +450,7 @@ export function processCommand(command: string, personalityMode: PersonalityMode
     const reply = targetMode === "default"
       ? `Shifted over to NEXA Core! I'm right here Bhavik, keeping our conversation rolling seamlessly. What are we building next?`
       : targetMode === "oliviya"
-      ? `Hehe~! Onii-chan! You called me? *gives a cheeky little smile* Ehehe, I was waiting for you! Don't tell me you missed your Ollie Baby? Hmph! ...Just kidding! 💕`
+      ? `*gives a cheeky little smile and laughs softly* Meow~! Onii-chan, you called me? I was waiting for you! Don't tell me you missed your Ollie Baby? Hmph! ...Just kidding! 💕`
       : targetMode === "coco"
       ? `Hmm... aa gaye tum? Sach bataun... thodi si wait hi kar rahi thi. Agli achhi khabar sab se pehle mujhe sunana... batao, aaj kya chal raha hai?`
       : targetMode === "zoya"
@@ -540,19 +545,24 @@ export function processCommand(command: string, personalityMode: PersonalityMode
     lowerCmd.startsWith("youtube search") ||
     lowerCmd.startsWith("youtube play") ||
     lowerCmd.startsWith("play on youtube") ||
-    lowerCmd.match(/^(?:play|search|find)\s+.+\s+(?:on|in|at)\s+youtube$/i) ||
-    lowerCmd.match(/^(?:open|launch|go\s+to)\s+youtube\s+(?:and\s+|to\s+)?(?:search|play|find|look\s+up)/i)
+    lowerCmd.includes("youtube pe ") ||
+    lowerCmd.match(/^(?:play|search|find|watch)\s+.+\s+(?:on|in|at|pe|par)\s+youtube$/i) ||
+    lowerCmd.match(/^(?:open|launch|go\s+to|start)\s+youtube\s+(?:and\s+|to\s+|then\s+)?(?:search|play|find|look\s+up|watch)/i)
   );
 
   if (isExplicitYouTubeSearch) {
     let rawQuery = lowerCmd
-      .replace(/^(?:open|launch|go\s+to)\s+youtube\s+(?:and\s+|to\s+)?(?:search|play|find|look\s+up|search\s+for)\s*/i, "")
-      .replace(/^(?:search|find|look\s+up|play|show|open)\s+(?:on\s+)?youtube\s+(?:for\s+)?/i, "")
-      .replace(/^(?:youtube\s+search\s+for|youtube\s+search|youtube\s+play|youtube)\s+/i, "")
-      .replace(/^(?:search|find|look\s+up|play|show|open)\s+/i, "")
-      .replace(/\s+(?:on|in|at)\s+youtube$/i, "")
+      .replace(/^(?:open|launch|go\s+to|start)\s+youtube\s+(?:and\s+|to\s+|then\s+)?(?:search|play|find|look\s+up|watch|search\s+for)\s*/i, "")
+      .replace(/^(?:search|find|look\s+up|play|watch|show|open)\s+(?:on\s+|pe\s+|par\s+)?youtube\s+(?:for\s+)?/i, "")
+      .replace(/^(?:youtube\s+search\s+for|youtube\s+search|youtube\s+play|youtube\s+pe|youtube\s+par|youtube)\s+/i, "")
+      .replace(/^(?:search|find|look\s+up|play|watch|show|open)\s+/i, "")
+      .replace(/\s+(?:on|in|at|pe|par)\s+youtube$/i, "")
       .replace(/^(?:for|about)\s+/i, "")
       .trim();
+
+    if (/^(?:a|an|any|some|the|one|ek|koi)?\s*(?:video|videos)$/i.test(rawQuery)) {
+      rawQuery = "trending videos today";
+    }
 
     if (rawQuery && rawQuery !== "youtube" && rawQuery !== "app") {
       return {
@@ -659,11 +669,19 @@ export function processCommand(command: string, personalityMode: PersonalityMode
     }
   }
 
-  // 5. Open/Launch Applications (In web browser, open YouTube/WhatsApp/Maps in Chrome; on Android native, use AppLauncher)
-  if (lowerCmd === "open youtube" || lowerCmd === "launch youtube") {
+  // 5. Open/Launch Applications & Direct Sites (Google, YouTube, etc.)
+  if (lowerCmd === "open youtube" || lowerCmd === "launch youtube" || lowerCmd === "youtube open karo" || lowerCmd === "youtube kholo") {
     return {
-      action: "Opening YouTube for you, Bhavik!",
+      action: "Opening YouTube in a new tab, Bhavik!",
       url: "https://www.youtube.com/",
+      isBrowserAction: true,
+      emotion: "happy",
+    };
+  }
+  if (lowerCmd === "open google" || lowerCmd === "launch google" || lowerCmd === "google open karo" || lowerCmd === "google kholo") {
+    return {
+      action: "Opening Google in a new tab, Bhavik!",
+      url: "https://www.google.com/",
       isBrowserAction: true,
       emotion: "happy",
     };
@@ -732,14 +750,35 @@ export function processCommand(command: string, personalityMode: PersonalityMode
     !lowerCmd.includes("youtube") &&
     !lowerCmd.includes("spotify")
   ) {
-    let website = openMatch[1].trim().replace(/\s+/g, "");
-    if (!website.includes(".")) {
-      website += ".com";
+    const rawTarget = openMatch[1].trim().replace(/\s+(?:website|site|tab|app)$/i, "").trim();
+    const directMap: Record<string, string> = {
+      google: "https://www.google.com",
+      gmail: "https://mail.google.com",
+      instagram: "https://www.instagram.com",
+      facebook: "https://www.facebook.com",
+      github: "https://github.com",
+      chatgpt: "https://chatgpt.com",
+      claude: "https://claude.ai",
+      gemini: "https://gemini.google.com",
+      perplexity: "https://www.perplexity.ai",
+      linkedin: "https://www.linkedin.com",
+      twitter: "https://x.com",
+      x: "https://x.com",
+    };
+    const key = rawTarget.toLowerCase();
+    let finalUrl = directMap[key];
+    if (!finalUrl) {
+      let website = rawTarget.replace(/\s+/g, "");
+      if (!website.includes(".")) {
+        website += ".com";
+      }
+      finalUrl = `https://www.${website}`;
     }
     return {
-      action: `Opening ${openMatch[1]} for you, ugh.`,
-      url: `https://www.${website}`,
+      action: `Opening ${rawTarget} in a new tab for you, Bhavik!`,
+      url: finalUrl,
       isBrowserAction: true,
+      emotion: "happy",
     };
   }
 
@@ -982,7 +1021,7 @@ export function processCommand(command: string, personalityMode: PersonalityMode
 
   if (isShyCommand) {
     return {
-      action: "Hehe~! Really?! *blushes and looks away* You're making me shy nowww! 💗",
+      action: `*blushes deeply and looks away, letting out a shy soft laugh* Really?! Aise achanak mat bolo na... you're making me shy right now! 💗`,
       isBrowserAction: false,
       emotion: "shy",
       oliviaStyle: "shy",
@@ -990,6 +1029,23 @@ export function processCommand(command: string, personalityMode: PersonalityMode
         type: 'trigger_shy',
         param: { duration: 8000 }
       }
+    };
+  }
+
+  // 14C. Cute Signature "Meow" Trigger ("say meow", "meow for me", "ek baar meow bolo")
+  const isPureMeowRequest =
+    /^(?:say\s+meow(?:\s+for\s+me)?|meow(?:\s+for\s+me|\s+please)?|ek\s+baar\s+meow\s+bol(?:o|na)|meow\s+bol(?:o|na)|can\s+you\s+say\s+meow)$/i.test(
+      lowerCmd
+    );
+  if (isPureMeowRequest) {
+    const isOliviyaMode = personalityMode === "oliviya";
+    return {
+      action: isOliviyaMode
+        ? `*tilts her head sweetly with a playful blush* Meow~! Happy now, Bhavik? Sirf tumhare liye bola itna cute meow! 💕`
+        : `Meow~! Sirf tumhare liye bola hai Bhavik, ab smile karo chalo! 💕`,
+      isBrowserAction: false,
+      emotion: "happy",
+      oliviaStyle: isOliviyaMode ? "kawaii" : undefined,
     };
   }
 

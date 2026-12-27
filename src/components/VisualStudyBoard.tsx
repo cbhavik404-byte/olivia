@@ -20,7 +20,8 @@ import {
   Flame,
   Bookmark,
   Layers,
-  MessageSquare
+  MessageSquare,
+  AlertTriangle
 } from "lucide-react";
 import { StudyBoxState, StudyDifficulty, StudyQuestion } from "../types";
 import { GEMINI_MODELS } from "../config/modelRegistry";
@@ -57,6 +58,7 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
   const [showVisualExplainModal, setShowVisualExplainModal] = useState<boolean>(false);
   const [practiceAnswerInput, setPracticeAnswerInput] = useState<string>("");
   const [showAnswerFeedback, setShowAnswerFeedback] = useState<boolean>(false);
+  const [boardError, setBoardError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatBottomRef = useRef<HTMLDivElement>(null);
@@ -102,25 +104,37 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
 
   // Handle File Upload (PDF, image, text)
   const handleFileUpload = async (file: File) => {
+    setBoardError(null);
     setIsLoading(true);
     setLoadingText(`Aoi Sensei is analyzing "${file.name}" with visual intelligence...`);
     try {
       const mimeType = file.type || "application/pdf";
       if (mimeType.includes("pdf") || mimeType.includes("image")) {
         const reader = new FileReader();
-        reader.onload = async () => {
-          const result = reader.result as string;
-          const base64 = result.split(",")[1];
-          const analyzed = await analyzeStudyMaterial({
-            name: file.name,
-            mimeType,
-            base64,
-            level: selectedDifficulty,
-          });
-          setStudyBox(analyzed);
+        reader.onerror = () => {
+          setBoardError(`Could not read file "${file.name}".`);
           setIsLoading(false);
-          setActiveTab("blackboard");
-          speakSenseiVoice(`Konnichiwa, Bhavik-kun! 🌸 I have examined your paper "${analyzed.sourceTitle}". Look at the blackboard for Question 1!`);
+        };
+        reader.onload = async () => {
+          try {
+            const result = reader.result as string;
+            const base64 = result.split(",")[1];
+            const analyzed = await analyzeStudyMaterial({
+              name: file.name,
+              mimeType,
+              base64,
+              level: selectedDifficulty,
+            });
+            setStudyBox(analyzed);
+            setIsLoading(false);
+            setActiveTab("blackboard");
+            speakSenseiVoice(`Konnichiwa, Bhavik-kun! 🌸 I have examined your paper "${analyzed.sourceTitle}". Look at the blackboard for Question 1!`);
+          } catch (innerErr: any) {
+            const msg = innerErr?.message || "Could not analyze the uploaded file.";
+            setBoardError(msg);
+            setIsLoading(false);
+            speakSenseiVoice(`Gomen, Bhavik-kun! 🌸 ${msg}`);
+          }
         };
         reader.readAsDataURL(file);
       } else {
@@ -137,7 +151,9 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
       }
     } catch (err: any) {
       console.error("File analysis error:", err);
-      speakSenseiVoice(`Gomen, Bhavik-kun! 🌸 Could not analyze the file cleanly. Let's try another document or search online.`);
+      const msg = err?.message || "Could not analyze the file cleanly. Please try another document or search online.";
+      setBoardError(msg);
+      speakSenseiVoice(`Gomen, Bhavik-kun! 🌸 ${msg}`);
       setIsLoading(false);
     }
   };
@@ -146,6 +162,7 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
   const handleOnlineSearch = async (queryToSearch?: string) => {
     const q = queryToSearch || onlineSearchQuery;
     if (!q.trim()) return;
+    setBoardError(null);
     setIsLoading(true);
     setLoadingText(`Searching Google & exam databases for "${q}" question papers...`);
     try {
@@ -156,7 +173,9 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
       speakSenseiVoice(`Sugoi, Bhavik-kun! 🌸 I found an authentic question bank for "${q}". Let's start with Question 1 on the blackboard!`);
     } catch (err: any) {
       console.error("Online study search error:", err);
-      speakSenseiVoice(`Gomen, Bhavik-kun! 🌸 Search notice: ${err?.message || "Please check your network connection."}`);
+      const msg = err?.message || "Please check your network or API quota and try again.";
+      setBoardError(`Study search failed: ${msg}`);
+      speakSenseiVoice(`Gomen, Bhavik-kun! 🌸 Search notice: ${msg}`);
       setIsLoading(false);
     }
   };
@@ -164,6 +183,7 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
   // Visual Explanation trigger
   const handleExplainVisually = async () => {
     if (!currentQ) return;
+    setBoardError(null);
     setIsLoading(true);
     setLoadingText("Aoi Sensei is drawing a new visual illustration on the blackboard...");
     try {
@@ -199,8 +219,9 @@ export const VisualStudyBoard: React.FC<VisualStudyBoardProps> = ({
       setShowVisualExplainModal(false);
       setConfusionNote("");
       speakSenseiVoice(visualRes.voiceScript);
-    } catch (err) {
+    } catch (err: any) {
       console.error("Visual explain error:", err);
+      setBoardError(`Visual explanation failed: ${err?.message || "Please retry."}`);
       setIsLoading(false);
     }
   };
@@ -281,8 +302,9 @@ Respond in character:
           saveStudyBox(finalBox);
           speakSenseiVoice(replyText);
         }
-      } catch (err) {
+      } catch (err: any) {
         console.error("Chat error:", err);
+        setBoardError(`Study chat reply failed: ${err?.message || "Please try sending again."}`);
       }
     })();
   };
@@ -407,8 +429,8 @@ Respond in character:
           </div>
 
           {/* Navigation Sub-Tabs */}
-          <div className="flex items-center justify-between px-5 py-2 bg-black/40 border-b border-white/10 text-xs">
-            <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-5 py-2 bg-black/40 border-b border-white/10 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <button
                 onClick={() => setActiveTab("blackboard")}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-medium transition-all ${
@@ -493,6 +515,21 @@ Respond in character:
 
           {/* Content Area */}
           <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
+            {boardError && (
+              <div className="flex items-start justify-between gap-3 px-4 py-3 rounded-xl bg-rose-950/70 border border-rose-500/40 text-rose-200 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                  <span>{boardError}</span>
+                </div>
+                <button
+                  onClick={() => setBoardError(null)}
+                  className="text-rose-300 hover:text-white shrink-0"
+                  title="Dismiss"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            )}
             {/* TAB 1: VISUAL BLACKBOARD */}
             {activeTab === "blackboard" && (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -612,7 +649,7 @@ Respond in character:
                       </div>
 
                       {/* Question Navigation Bar */}
-                      <div className="flex items-center justify-between pt-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                         <button
                           onClick={() => goToQuestion(studyBox.currentQuestionIndex - 1)}
                           disabled={studyBox.currentQuestionIndex === 0}
@@ -622,7 +659,7 @@ Respond in character:
                           <span>Previous Question</span>
                         </button>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex flex-wrap items-center justify-center gap-1 max-w-full">
                           {studyBox.questions.map((q, idx) => (
                             <button
                               key={q.id}

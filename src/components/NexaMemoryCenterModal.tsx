@@ -37,9 +37,7 @@ import {
   MemoryStatus, 
   VerificationStatus, 
   MemorySettings,
-  MemorySortOption,
-  MemoryTier,
-  ConversationSnapshot
+  MemorySortOption 
 } from "../types";
 import { nexaMemoryStorage, DEFAULT_MEMORY_SETTINGS } from "../services/nexaMemoryStorage";
 import { motion, AnimatePresence } from "framer-motion";
@@ -48,9 +46,6 @@ interface NexaMemoryCenterModalProps {
   isOpen: boolean;
   onClose: () => void;
   initialCategory?: MemoryCategory | "All";
-  activePersonalityId?: string;
-  onReopenSnapshot?: (snapshot: ConversationSnapshot) => void;
-  onSaveSnapshotNow?: () => Promise<void> | void;
   prefillMemory?: {
     title?: string;
     content?: string;
@@ -81,18 +76,12 @@ export default function NexaMemoryCenterModal({
   isOpen,
   onClose,
   initialCategory = "All",
-  activePersonalityId = "default",
-  onReopenSnapshot,
-  onSaveSnapshotNow,
   prefillMemory
 }: NexaMemoryCenterModalProps) {
   const [memories, setMemories] = useState<NexaMemory[]>([]);
-  const [snapshots, setSnapshots] = useState<ConversationSnapshot[]>([]);
-  const [showSnapshotsPanel, setShowSnapshotsPanel] = useState(false);
   const [settings, setSettings] = useState<MemorySettings>(DEFAULT_MEMORY_SETTINGS);
   const [activeTab, setActiveTab] = useState<MemoryCategory | "All">(initialCategory);
   const [searchQuery, setSearchQuery] = useState("");
-  const [tierFilter, setTierFilter] = useState<"All" | MemoryTier>("All");
   const [statusFilter, setStatusFilter] = useState<MemoryStatus | "All">("All");
   const [sourceFilter, setSourceFilter] = useState<"All" | "Manual" | "Automatic">("All");
   const [verificationFilter, setVerificationFilter] = useState<"All" | VerificationStatus>("All");
@@ -112,9 +101,6 @@ export default function NexaMemoryCenterModal({
   const [formTitle, setFormTitle] = useState("");
   const [formContent, setFormContent] = useState("");
   const [formCategory, setFormCategory] = useState<MemoryCategory>("Active");
-  const [formTier, setFormTier] = useState<MemoryTier>("long_term");
-  const [formProjectName, setFormProjectName] = useState("");
-  const [formPersonalityScope, setFormPersonalityScope] = useState("shared");
   const [formStatus, setFormStatus] = useState<MemoryStatus>("Active");
   const [formTags, setFormTags] = useState("");
   const [formVerification, setFormVerification] = useState<VerificationStatus>("UserVerified");
@@ -122,18 +108,16 @@ export default function NexaMemoryCenterModal({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Load memories, snapshots & settings
+  // Load memories & settings
   const loadData = async () => {
     setIsLoading(true);
     try {
-      const [allMems, currentSettings, allSnaps] = await Promise.all([
+      const [allMems, currentSettings] = await Promise.all([
         nexaMemoryStorage.getAll(),
-        nexaMemoryStorage.getSettings(),
-        nexaMemoryStorage.listSnapshots(),
+        nexaMemoryStorage.getSettings()
       ]);
       setMemories(allMems);
       setSettings(currentSettings);
-      setSnapshots(allSnaps);
     } catch (err) {
       console.error("[NexaMemoryCenterModal] Failed to load data:", err);
     } finally {
@@ -198,9 +182,6 @@ export default function NexaMemoryCenterModal({
       // Category filter
       if (activeTab !== "All" && m.category !== activeTab) return false;
 
-      // Tier filter
-      if (tierFilter !== "All" && (m.tier || "long_term") !== tierFilter) return false;
-
       // Status filter
       if (statusFilter !== "All" && m.status !== statusFilter) return false;
 
@@ -216,9 +197,8 @@ export default function NexaMemoryCenterModal({
         const matchesTitle = m.title.toLowerCase().includes(q);
         const matchesContent = m.content.toLowerCase().includes(q);
         const matchesCategory = m.category.toLowerCase().includes(q);
-        const matchesProject = (m.projectName || "").toLowerCase().includes(q);
         const matchesTags = (m.tags || []).some(t => t.toLowerCase().includes(q));
-        if (!matchesTitle && !matchesContent && !matchesCategory && !matchesProject && !matchesTags) return false;
+        if (!matchesTitle && !matchesContent && !matchesCategory && !matchesTags) return false;
       }
 
       return true;
@@ -240,7 +220,7 @@ export default function NexaMemoryCenterModal({
       }
       return 0;
     });
-  }, [memories, activeTab, tierFilter, statusFilter, sourceFilter, verificationFilter, searchQuery, sortBy]);
+  }, [memories, activeTab, statusFilter, sourceFilter, verificationFilter, searchQuery, sortBy]);
 
   // Open Form to Add New Memory
   const handleOpenAdd = () => {
@@ -248,9 +228,6 @@ export default function NexaMemoryCenterModal({
     setFormTitle("");
     setFormContent("");
     setFormCategory(activeTab === "All" ? "Active" : activeTab);
-    setFormTier("long_term");
-    setFormProjectName("");
-    setFormPersonalityScope("shared");
     setFormStatus("Active");
     setFormTags("");
     setFormVerification("UserVerified");
@@ -264,9 +241,6 @@ export default function NexaMemoryCenterModal({
     setFormTitle(memory.title);
     setFormContent(memory.content);
     setFormCategory(memory.category);
-    setFormTier(memory.tier || "long_term");
-    setFormProjectName(memory.projectName || "");
-    setFormPersonalityScope(memory.personalityId || "shared");
     setFormStatus(memory.status);
     setFormTags(memory.tags ? memory.tags.join(", ") : "");
     setFormVerification(memory.verificationStatus);
@@ -298,10 +272,6 @@ export default function NexaMemoryCenterModal({
           title: formTitle.trim(),
           content: formContent.trim(),
           category: formCategory,
-          tier: formTier,
-          projectName: formProjectName.trim() || null,
-          projectId: formProjectName.trim() ? formProjectName.trim().toLowerCase().replace(/\s+/g, "-") : null,
-          personalityId: formPersonalityScope || "shared",
           status: formStatus,
           tags: tagList,
           verificationStatus: formVerification,
@@ -316,11 +286,6 @@ export default function NexaMemoryCenterModal({
           title: formTitle.trim(),
           content: formContent.trim(),
           category: formCategory,
-          tier: formTier,
-          projectName: formProjectName.trim() || null,
-          projectId: formProjectName.trim() ? formProjectName.trim().toLowerCase().replace(/\s+/g, "-") : null,
-          personalityId: formPersonalityScope || "shared",
-          resolutionStatus: "open",
           tags: tagList,
           source: "Manual",
           status: formStatus,
@@ -334,7 +299,7 @@ export default function NexaMemoryCenterModal({
           sourceConversationId: null
         });
         setMemories(prev => [created, ...prev]);
-        showToast(`Memory "${created.title}" saved to SQLite & IndexedDB.`);
+        showToast(`Memory "${created.title}" saved to long-term memory.`);
       }
       setIsEditorOpen(false);
     } catch (err: any) {
@@ -493,29 +458,16 @@ export default function NexaMemoryCenterModal({
                 </span>
                 <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-                  SQLite + IndexedDB Synced
+                  IndexedDB Persistent
                 </span>
               </div>
               <p className="text-xs text-zinc-400 mt-0.5">
-                3-tier persistent memory (Long-Term, Temporary, Project) & Auto Context Save Box
+                Structured multi-category durable knowledge engine across all sessions & restarts
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Context Save Box Toggle */}
-            <button
-              onClick={() => setShowSnapshotsPanel((v) => !v)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
-                showSnapshotsPanel
-                  ? "bg-purple-500/20 border-purple-500/40 text-purple-200"
-                  : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:border-purple-500/40"
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5 text-purple-400" />
-              <span>Context Box ({snapshots.length})</span>
-            </button>
-
             {/* Auto-Memory Toggle Quick Action */}
             <button
               onClick={handleToggleAutoMemory}
@@ -627,21 +579,6 @@ export default function NexaMemoryCenterModal({
 
           {/* Filter Pills & Sorters */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Tier Filter */}
-            <div className="flex items-center gap-1 bg-zinc-900/80 border border-zinc-800 rounded-xl px-2 py-1">
-              <span className="text-zinc-500 text-[11px] font-medium">Tier:</span>
-              <select
-                value={tierFilter}
-                onChange={(e) => setTierFilter(e.target.value as any)}
-                className="bg-transparent text-zinc-300 focus:outline-none text-xs cursor-pointer"
-              >
-                <option value="All" className="bg-zinc-900">All Tiers</option>
-                <option value="long_term" className="bg-zinc-900">Long-Term</option>
-                <option value="temporary" className="bg-zinc-900">Temporary</option>
-                <option value="project" className="bg-zinc-900">Project</option>
-              </select>
-            </div>
-
             {/* Status Filter */}
             <div className="flex items-center gap-1 bg-zinc-900/80 border border-zinc-800 rounded-xl px-2 py-1">
               <span className="text-zinc-500 text-[11px] font-medium">Status:</span>
@@ -704,94 +641,6 @@ export default function NexaMemoryCenterModal({
             </div>
           </div>
         </div>
-
-        {/* AUTO CONTEXT SAVE BOX & SNAPSHOTS PANEL */}
-        {showSnapshotsPanel && (
-          <div className="flex-none p-4 border-b border-purple-500/30 bg-purple-950/20 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-bold text-purple-200 flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 text-purple-400" />
-                  <span>Auto Context Save Box (Saved Conversation Snapshots)</span>
-                </h3>
-                <p className="text-[11px] text-zinc-400">
-                  Saves active conversation snapshots to SQLite so you can switch devices or reopen exact context anytime.
-                </p>
-              </div>
-              <button
-                onClick={async () => {
-                  if (onSaveSnapshotNow) {
-                    await onSaveSnapshotNow();
-                  } else {
-                    const rawChat = localStorage.getItem("nexa_chat_history");
-                    const parsed = rawChat ? JSON.parse(rawChat) : [];
-                    await nexaMemoryStorage.saveSnapshot({
-                      title: `Session Snapshot (${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`,
-                      personalityId: activePersonalityId,
-                      summary: `Saved ${Array.isArray(parsed) ? parsed.length : 0} conversation turns`,
-                      turns: Array.isArray(parsed) ? parsed.map((m: any) => ({ sender: m.sender, text: m.text })) : [],
-                    });
-                  }
-                  const updatedSnaps = await nexaMemoryStorage.listSnapshots();
-                  setSnapshots(updatedSnaps);
-                  showToast("Conversation context snapshot saved!");
-                }}
-                className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-semibold cursor-pointer"
-              >
-                + Save Snapshot Now
-              </button>
-            </div>
-
-            {snapshots.length === 0 ? (
-              <div className="text-xs text-zinc-500 italic py-2">
-                No snapshots saved yet. Auto-save runs periodically or click Save Snapshot Now.
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2 max-h-44 overflow-y-auto pr-1">
-                {snapshots.map((snap) => (
-                  <div key={snap.id} className="p-2.5 rounded-xl bg-zinc-900/90 border border-purple-500/20 flex flex-col justify-between gap-2 text-xs">
-                    <div>
-                      <div className="flex items-center justify-between gap-1 mb-0.5">
-                        <span className="font-semibold text-white truncate">{snap.title}</span>
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-purple-500/20 text-purple-300 shrink-0">
-                          {snap.personalityId}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-zinc-400 line-clamp-1">{snap.summary || `${snap.turns?.length || 0} turns`}</div>
-                      <div className="text-[10px] text-zinc-500 mt-0.5">{new Date(snap.savedAt).toLocaleString()}</div>
-                    </div>
-                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-zinc-800">
-                      <button
-                        onClick={() => {
-                          if (onReopenSnapshot) {
-                            onReopenSnapshot(snap);
-                            onClose();
-                          } else {
-                            showToast("Snapshot loaded.");
-                          }
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 font-semibold text-[11px] cursor-pointer"
-                      >
-                        Reopen Context
-                      </button>
-                      <button
-                        onClick={async () => {
-                          await nexaMemoryStorage.deleteSnapshot(snap.id);
-                          setSnapshots(await nexaMemoryStorage.listSnapshots());
-                          showToast("Snapshot deleted.", "info");
-                        }}
-                        className="p-1 text-zinc-500 hover:text-rose-400 cursor-pointer"
-                        title="Delete snapshot"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
 
         {/* ========================================================= */}
         {/* MEMORY CARDS GRID                                         */}
@@ -941,24 +790,6 @@ export default function NexaMemoryCenterModal({
                       </div>
 
                       <div className="flex items-center gap-1 opacity-80 group-hover:opacity-100 transition-opacity">
-                        {(mem.tier || "long_term") === "temporary" && (
-                          <button
-                            onClick={async () => {
-                              const nextRes = mem.resolutionStatus === "resolved" ? "open" : "resolved";
-                              const updated = await nexaMemoryStorage.update(mem.id, { resolutionStatus: nextRes });
-                              setMemories((prev) => prev.map((x) => (x.id === updated.id ? updated : x)));
-                              showToast(nextRes === "resolved" ? "Marked temporary issue resolved." : "Reopened temporary issue.");
-                            }}
-                            title={mem.resolutionStatus === "resolved" ? "Reopen temporary issue" : "Mark temporary issue resolved"}
-                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
-                              mem.resolutionStatus === "resolved"
-                                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                                : "bg-amber-500/15 border-amber-500/30 text-amber-300"
-                            }`}
-                          >
-                            {mem.resolutionStatus === "resolved" ? "Resolved" : "Resolve"}
-                          </button>
-                        )}
                         <button
                           onClick={() => handleOpenEdit(mem)}
                           title="Edit Memory"
@@ -1077,48 +908,6 @@ export default function NexaMemoryCenterModal({
                       <option value="Planned" className="bg-zinc-900">Planned</option>
                       <option value="Completed" className="bg-zinc-900">Completed</option>
                       <option value="Archived" className="bg-zinc-900">Archived</option>
-                    </select>
-                  </div>
-                </div>
-
-                {/* Tier, Project & Persona Scope */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div>
-                    <label className="block text-zinc-400 font-medium mb-1">Tier</label>
-                    <select
-                      value={formTier}
-                      onChange={(e) => setFormTier(e.target.value as MemoryTier)}
-                      className="w-full px-2.5 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-200 focus:outline-none focus:border-cyan-500/60 text-xs"
-                    >
-                      <option value="long_term" className="bg-zinc-900">Long-Term</option>
-                      <option value="temporary" className="bg-zinc-900">Temporary</option>
-                      <option value="project" className="bg-zinc-900">Project</option>
-                    </select>
-                  </div>
-
-                  <div>
-                    <label className="block text-zinc-400 font-medium mb-1">Project Name</label>
-                    <input
-                      type="text"
-                      value={formProjectName}
-                      onChange={(e) => setFormProjectName(e.target.value)}
-                      placeholder="e.g. NEXA OS"
-                      className="w-full px-2.5 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-cyan-500/60 text-xs"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-zinc-400 font-medium mb-1">Persona Scope</label>
-                    <select
-                      value={formPersonalityScope}
-                      onChange={(e) => setFormPersonalityScope(e.target.value)}
-                      className="w-full px-2.5 py-2 bg-zinc-900 border border-zinc-800 rounded-xl text-zinc-200 focus:outline-none focus:border-cyan-500/60 text-xs"
-                    >
-                      <option value="shared" className="bg-zinc-900">Shared (All)</option>
-                      <option value="default" className="bg-zinc-900">NEXA Core</option>
-                      <option value="oliviya" className="bg-zinc-900">Oliviya Private</option>
-                      <option value="coco" className="bg-zinc-900">COCO Private</option>
-                      <option value="sensei" className="bg-zinc-900">Aoi Sensei</option>
                     </select>
                   </div>
                 </div>

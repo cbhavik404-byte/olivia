@@ -1,0 +1,8 @@
+{
+	"appId": "com.remix.nexa.ai",
+	"appName": "Nexa AI Vision Assistant",
+	"webDir": "dist",
+	"server": {
+		"androidScheme": "https"
+	}
+}

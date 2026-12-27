@@ -1,6 +1,73 @@
+import { AvatarVocalEmotion } from "../types";
+
 // Global registry to stop playing audio instantly if needed
 if (typeof window !== "undefined") {
   (window as any)._activeAudioSources = (window as any)._activeAudioSources || [];
+}
+
+// Singleton shared AudioContext prevents hitting Chrome's 6-context hardware cap after ~6 messages
+let sharedPlaybackAudioCtx: AudioContext | null = null;
+let streamPlaybackGeneration = 0;
+
+export async function getSharedPlaybackAudioContext(sampleRate: number = 24000): Promise<AudioContext | null> {
+  if (typeof window === "undefined") return null;
+  const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+  if (!AudioContextClass) {
+    console.warn("AudioContext not supported");
+    return null;
+  }
+
+  if (!sharedPlaybackAudioCtx || sharedPlaybackAudioCtx.state === "closed") {
+    try {
+      sharedPlaybackAudioCtx = new AudioContextClass({ sampleRate });
+    } catch {
+      sharedPlaybackAudioCtx = new AudioContextClass();
+    }
+  }
+
+  if (sharedPlaybackAudioCtx.state === "suspended") {
+    try {
+      await sharedPlaybackAudioCtx.resume();
+    } catch (e) {
+      console.warn("AudioContext resume warning:", e);
+    }
+  }
+
+  return sharedPlaybackAudioCtx;
+}
+
+/**
+ * Synchronously unlocks and warms the shared Web AudioContext inside a user tap/submit
+ * gesture so mobile Safari/Chrome starts streaming TTS playback with zero gesture-lock delay.
+ */
+export function primeMobileAudioContext(sampleRate: number = 24000): void {
+  if (typeof window === "undefined") return;
+  try {
+    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
+    if (!AudioContextClass) return;
+
+    if (!sharedPlaybackAudioCtx || sharedPlaybackAudioCtx.state === "closed") {
+      try {
+        sharedPlaybackAudioCtx = new AudioContextClass({ sampleRate });
+      } catch {
+        sharedPlaybackAudioCtx = new AudioContextClass();
+      }
+    }
+
+    if (sharedPlaybackAudioCtx.state === "suspended") {
+      void sharedPlaybackAudioCtx.resume().catch(() => {});
+      try {
+        const silentBuf = sharedPlaybackAudioCtx.createBuffer(1, 1, sharedPlaybackAudioCtx.sampleRate || 24000);
+        const src = sharedPlaybackAudioCtx.createBufferSource();
+        src.buffer = silentBuf;
+        const muteGain = sharedPlaybackAudioCtx.createGain();
+        muteGain.gain.value = 0;
+        src.connect(muteGain);
+        muteGain.connect(sharedPlaybackAudioCtx.destination);
+        src.start(0);
+      } catch {}
+    }
+  } catch {}
 }
 
 // Global Volume Multiplier for all NEXA Elite Minds: 1.5 (+50% increase)
@@ -25,6 +92,7 @@ export function triggerHapticFeedback(intensity?: number): void {
 
 export function stopAllPCM(): void {
   try {
+    streamPlaybackGeneration++;
     stopSingingAccompaniment();
     if (typeof window !== "undefined" && (window as any)._activeAudioSources) {
       const sources = (window as any)._activeAudioSources;
@@ -32,6 +100,7 @@ export function stopAllPCM(): void {
         const source = sources.pop();
         if (source) {
           try { source.stop(); } catch (e) {}
+          try { source.disconnect(); } catch (e) {}
         }
       }
     }
@@ -100,22 +169,92 @@ export function decodeBase64AudioToAudioBuffer(
   return audioBuffer;
 }
 
+function applyEmotionFilterSettings(
+  filterNode: BiquadFilterNode,
+  tremoloDepthGain: GainNode,
+  audioCtx: AudioContext,
+  emotion?: AvatarVocalEmotion,
+  atTime?: number
+) {
+  const t = Math.max(audioCtx.currentTime, atTime ?? audioCtx.currentTime);
+  if (emotion === "crying") {
+    filterNode.type = "lowpass";
+    filterNode.frequency.setTargetAtTime(4800, t, 0.03);
+    filterNode.Q.setTargetAtTime(0.9, t, 0.03);
+    tremoloDepthGain.gain.setTargetAtTime(0.085, t, 0.04);
+  } else if (emotion === "sad" || emotion === "intimate" || emotion === "loving") {
+    filterNode.type = "lowpass";
+    filterNode.frequency.setTargetAtTime(5600, t, 0.03);
+    filterNode.Q.setTargetAtTime(0.7, t, 0.03);
+    tremoloDepthGain.gain.setTargetAtTime(0, t, 0.03);
+  } else if (emotion === "angry") {
+    filterNode.type = "peaking";
+    filterNode.frequency.setTargetAtTime(2600, t, 0.02);
+    filterNode.Q.setTargetAtTime(1.1, t, 0.02);
+    filterNode.gain.setTargetAtTime(2.6, t, 0.02);
+    tremoloDepthGain.gain.setTargetAtTime(0, t, 0.02);
+  } else if (emotion === "happy" || emotion === "excited" || emotion === "flattered" || emotion === "playful" || emotion === "teasing") {
+    filterNode.type = "highshelf";
+    filterNode.frequency.setTargetAtTime(4200, t, 0.03);
+    filterNode.gain.setTargetAtTime(emotion === "playful" || emotion === "teasing" ? 1.4 : 2.0, t, 0.03);
+    tremoloDepthGain.gain.setTargetAtTime(0, t, 0.03);
+  } else {
+    filterNode.type = "allpass";
+    filterNode.frequency.setTargetAtTime(1000, t, 0.03);
+    filterNode.gain.setTargetAtTime(0, t, 0.03);
+    tremoloDepthGain.gain.setTargetAtTime(0, t, 0.03);
+  }
+}
+
+function applyOrganicProsodyContour(
+  source: AudioBufferSourceNode,
+  gainNode: GainNode,
+  audioCtx: AudioContext,
+  startTime: number,
+  duration: number,
+  baseRate: number,
+  targetGain: number,
+  emotion?: AvatarVocalEmotion
+) {
+  const safeDur = Math.max(0.12, duration);
+  const attackEnd = startTime + Math.min(0.045, safeDur * 0.15);
+  const tailStart = startTime + Math.max(0.06, safeDur - Math.min(0.14, safeDur * 0.2));
+
+  // Smooth breath onset and natural trailing decay so speech/laughter never starts or cuts mechanically
+  gainNode.gain.setValueAtTime(Math.max(0.05, targetGain * 0.72), startTime);
+  gainNode.gain.linearRampToValueAtTime(targetGain, attackEnd);
+
+  if (emotion === "happy" || emotion === "excited" || emotion === "playful" || emotion === "teasing") {
+    // Organic pitch lift during amusement followed by gentle natural relaxation
+    const peakTime = startTime + safeDur * 0.35;
+    source.playbackRate.setValueAtTime(baseRate * 0.992, startTime);
+    source.playbackRate.linearRampToValueAtTime(Math.min(2.8, baseRate * 1.018), peakTime);
+    source.playbackRate.linearRampToValueAtTime(Math.max(0.55, baseRate * 0.994), startTime + safeDur);
+    gainNode.gain.setValueAtTime(targetGain, tailStart);
+    gainNode.gain.linearRampToValueAtTime(Math.max(0.05, targetGain * 0.84), startTime + safeDur);
+  } else if (emotion === "intimate" || emotion === "shy" || emotion === "loving" || emotion === "sad") {
+    // Warm unhurried swell and soft trailing breath release
+    source.playbackRate.setValueAtTime(baseRate, startTime);
+    source.playbackRate.linearRampToValueAtTime(Math.max(0.55, baseRate * 0.985), startTime + safeDur);
+    gainNode.gain.setValueAtTime(targetGain * 0.98, tailStart);
+    gainNode.gain.linearRampToValueAtTime(Math.max(0.04, targetGain * 0.78), startTime + safeDur);
+  } else {
+    gainNode.gain.setValueAtTime(targetGain, tailStart);
+    gainNode.gain.linearRampToValueAtTime(Math.max(0.05, targetGain * 0.88), startTime + safeDur);
+  }
+}
+
 export async function playPCM(
   base64Data: string, 
   volumeMultiplier: number = GLOBAL_VOLUME_MULTIPLIER,
   pitch: number = 1.0,
-  playbackSpeed?: number
+  playbackSpeed?: number,
+  emotion?: AvatarVocalEmotion
 ): Promise<void> {
   try {
-    const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioContextClass) {
-      console.warn("AudioContext not supported");
-      return;
-    }
-    const audioCtx = new AudioContextClass({ sampleRate: 24000 });
-    if (audioCtx.state === 'suspended') {
-      await audioCtx.resume();
-    }
+    const audioCtx = await getSharedPlaybackAudioContext(24000);
+    if (!audioCtx) return;
+
     const audioBuffer = decodeBase64AudioToAudioBuffer(audioCtx, base64Data);
     const source = audioCtx.createBufferSource();
     source.buffer = audioBuffer;
@@ -126,8 +265,8 @@ export async function playPCM(
       const savedSpeed = parseFloat(localStorage.getItem("nexa_voice_speed") || "1.0");
       speed = !isNaN(savedSpeed) ? savedSpeed : 1.0;
     }
-    const effectiveRate = (pitch || 1.0) * (speed || 1.0);
-    source.playbackRate.value = Math.max(0.5, Math.min(3.0, effectiveRate));
+    const effectiveRate = Math.max(0.5, Math.min(3.0, (pitch || 1.0) * (speed || 1.0)));
+    source.playbackRate.value = effectiveRate;
     
     // Global volume boost gain node with persisted preference fallback
     const gainNode = audioCtx.createGain();
@@ -136,17 +275,29 @@ export async function playPCM(
       const savedVol = parseFloat(localStorage.getItem("nexa_voice_volume") || "1.5");
       if (!isNaN(savedVol)) targetGain = savedVol;
     }
-    gainNode.gain.setValueAtTime(targetGain, audioCtx.currentTime);
+    const now = audioCtx.currentTime;
+    const expectedDuration = audioBuffer.duration / effectiveRate;
+    gainNode.gain.setValueAtTime(targetGain, now);
+    applyOrganicProsodyContour(source, gainNode, audioCtx, now, expectedDuration, effectiveRate, targetGain, emotion);
+
+    const emotionFilter = audioCtx.createBiquadFilter();
+    const tremoloLfo = audioCtx.createOscillator();
+    tremoloLfo.frequency.setValueAtTime(5.2, now);
+    const tremoloDepthGain = audioCtx.createGain();
+    tremoloLfo.connect(tremoloDepthGain);
+    tremoloDepthGain.connect(gainNode.gain);
+    applyEmotionFilterSettings(emotionFilter, tremoloDepthGain, audioCtx, emotion, now);
 
     // Dynamics Compressor to protect speech clarity and prevent clipping/distortion at +50% volume
     const compressor = audioCtx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-12, audioCtx.currentTime);
-    compressor.knee.setValueAtTime(10, audioCtx.currentTime);
-    compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
-    compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
-    compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
+    compressor.threshold.setValueAtTime(-12, now);
+    compressor.knee.setValueAtTime(10, now);
+    compressor.ratio.setValueAtTime(4, now);
+    compressor.attack.setValueAtTime(0.003, now);
+    compressor.release.setValueAtTime(0.25, now);
 
-    source.connect(gainNode);
+    source.connect(emotionFilter);
+    emotionFilter.connect(gainNode);
     gainNode.connect(compressor);
     compressor.connect(audioCtx.destination);
     
@@ -155,10 +306,20 @@ export async function playPCM(
       (window as any)._activeAudioSources.push(source);
     }
     
-    source.start();
+    tremoloLfo.start();
+    source.start(now);
     
     return new Promise<void>(resolve => {
       source.onended = () => {
+        try {
+          tremoloLfo.stop();
+          tremoloLfo.disconnect();
+          tremoloDepthGain.disconnect();
+          source.disconnect();
+          emotionFilter.disconnect();
+          gainNode.disconnect();
+          compressor.disconnect();
+        } catch {}
         if (typeof window !== "undefined") {
           const idx = (window as any)._activeAudioSources.indexOf(source);
           if (idx > -1) {
@@ -173,11 +334,195 @@ export async function playPCM(
   }
 }
 
+export async function createStreamingPCMPlayer(
+  volumeMultiplier: number = GLOBAL_VOLUME_MULTIPLIER,
+  pitch: number = 1.0,
+  playbackSpeed?: number,
+  emotion?: AvatarVocalEmotion
+) {
+  const myGeneration = ++streamPlaybackGeneration;
+  const audioCtx = await getSharedPlaybackAudioContext(24000);
+  if (!audioCtx) {
+    return {
+      enqueueChunk: (_b64: string) => {},
+      setSegmentProsody: (_pitch: number, _speed?: number, _emotion?: AvatarVocalEmotion) => {},
+      waitForCompletion: async () => {},
+      isCancelled: () => true,
+    };
+  }
+
+  let speed = playbackSpeed;
+  if (speed === undefined && typeof window !== "undefined") {
+    const savedSpeed = parseFloat(localStorage.getItem("nexa_voice_speed") || "1.0");
+    speed = !isNaN(savedSpeed) ? savedSpeed : 1.0;
+  }
+  let effectiveRate = Math.max(0.5, Math.min(3.0, (pitch || 1.0) * (speed || 1.0)));
+
+  let targetGain = volumeMultiplier;
+  if (volumeMultiplier === GLOBAL_VOLUME_MULTIPLIER && typeof window !== "undefined") {
+    const savedVol = parseFloat(localStorage.getItem("nexa_voice_volume") || "1.5");
+    if (!isNaN(savedVol)) targetGain = savedVol;
+  }
+
+  const gainNode = audioCtx.createGain();
+  gainNode.gain.setValueAtTime(targetGain, audioCtx.currentTime);
+  const emotionFilter = audioCtx.createBiquadFilter();
+  const tremoloLfo = audioCtx.createOscillator();
+  tremoloLfo.frequency.setValueAtTime(5.2, audioCtx.currentTime);
+  const tremoloDepthGain = audioCtx.createGain();
+  tremoloLfo.connect(tremoloDepthGain);
+  tremoloDepthGain.connect(gainNode.gain);
+  applyEmotionFilterSettings(emotionFilter, tremoloDepthGain, audioCtx, emotion);
+  tremoloLfo.start();
+
+  const compressor = audioCtx.createDynamicsCompressor();
+  compressor.threshold.setValueAtTime(-12, audioCtx.currentTime);
+  compressor.knee.setValueAtTime(10, audioCtx.currentTime);
+  compressor.ratio.setValueAtTime(4, audioCtx.currentTime);
+  compressor.attack.setValueAtTime(0.003, audioCtx.currentTime);
+  compressor.release.setValueAtTime(0.25, audioCtx.currentTime);
+  emotionFilter.connect(gainNode);
+  gainNode.connect(compressor);
+  compressor.connect(audioCtx.destination);
+
+  let nextStartTime = audioCtx.currentTime + 0.08;
+  let leftoverPcmByte: number | null = null;
+  let lastChunkEndPromise: Promise<void> = Promise.resolve();
+  let activeEmotion: AvatarVocalEmotion | undefined = emotion;
+  let enqueuedChunkCount = 0;
+
+  return {
+    isCancelled: () => myGeneration !== streamPlaybackGeneration,
+    setSegmentProsody: (nextPitch: number, nextSpeed?: number, nextEmotion?: AvatarVocalEmotion) => {
+      const resolvedSpeed = nextSpeed ?? speed ?? 1.0;
+      effectiveRate = Math.max(0.5, Math.min(3.0, (nextPitch || 1.0) * resolvedSpeed));
+      if (nextEmotion) {
+        activeEmotion = nextEmotion;
+        applyEmotionFilterSettings(emotionFilter, tremoloDepthGain, audioCtx, nextEmotion, nextStartTime);
+      }
+    },
+    enqueueChunk: (base64Chunk: string) => {
+      if (myGeneration !== streamPlaybackGeneration || !base64Chunk) return;
+      try {
+        if (audioCtx.state === "suspended") {
+          audioCtx.resume().catch(() => {});
+        }
+        const binaryString = atob(base64Chunk);
+        const rawLen = binaryString.length;
+        if (rawLen === 0) return;
+
+        const isRiffChunk =
+          rawLen >= 12 &&
+          binaryString.charCodeAt(0) === 0x52 &&
+          binaryString.charCodeAt(1) === 0x49 &&
+          binaryString.charCodeAt(2) === 0x46 &&
+          binaryString.charCodeAt(3) === 0x46 &&
+          binaryString.charCodeAt(8) === 0x57 &&
+          binaryString.charCodeAt(9) === 0x41;
+
+        let audioBuffer: AudioBuffer;
+        if (isRiffChunk) {
+          leftoverPcmByte = null;
+          audioBuffer = decodeBase64AudioToAudioBuffer(audioCtx, base64Chunk);
+        } else {
+          const carryOffset = leftoverPcmByte !== null ? 1 : 0;
+          const totalBytes = rawLen + carryOffset;
+          const usableBytes = totalBytes - (totalBytes % 2);
+          const merged = new Uint8Array(usableBytes);
+          if (leftoverPcmByte !== null && usableBytes > 0) {
+            merged[0] = leftoverPcmByte;
+          }
+          const copyCount = usableBytes - carryOffset;
+          for (let i = 0; i < copyCount; i++) {
+            merged[carryOffset + i] = binaryString.charCodeAt(i);
+          }
+          leftoverPcmByte =
+            totalBytes % 2 === 1 ? binaryString.charCodeAt(rawLen - 1) : null;
+
+          if (usableBytes < 2) return;
+          const pcm16 = new Int16Array(merged.buffer);
+          audioBuffer = audioCtx.createBuffer(1, pcm16.length, 24000);
+          const channelData = audioBuffer.getChannelData(0);
+          for (let i = 0; i < pcm16.length; i++) {
+            channelData[i] = pcm16[i] / 32768.0;
+          }
+        }
+
+        if (audioBuffer.length === 0) return;
+
+        const source = audioCtx.createBufferSource();
+        source.buffer = audioBuffer;
+        source.playbackRate.value = effectiveRate;
+        source.connect(emotionFilter);
+
+        const now = audioCtx.currentTime;
+        if (nextStartTime < now) {
+          nextStartTime = now + 0.03;
+        }
+        const chunkDur = audioBuffer.duration / effectiveRate;
+
+        // Subtle organic prosody contour for first breath or playful/amused speech chunks
+        if (enqueuedChunkCount === 0) {
+          gainNode.gain.setValueAtTime(Math.max(0.05, targetGain * 0.78), nextStartTime);
+          gainNode.gain.linearRampToValueAtTime(targetGain, nextStartTime + Math.min(0.04, chunkDur * 0.2));
+        }
+        if (
+          activeEmotion === "happy" ||
+          activeEmotion === "excited" ||
+          activeEmotion === "playful" ||
+          activeEmotion === "teasing"
+        ) {
+          const microLift = enqueuedChunkCount % 2 === 0 ? 1.012 : 0.996;
+          source.playbackRate.setValueAtTime(effectiveRate, nextStartTime);
+          source.playbackRate.linearRampToValueAtTime(
+            Math.max(0.55, Math.min(2.8, effectiveRate * microLift)),
+            nextStartTime + chunkDur * 0.6
+          );
+        }
+        enqueuedChunkCount++;
+
+        source.start(nextStartTime);
+        nextStartTime += chunkDur;
+
+        if (typeof window !== "undefined") {
+          (window as any)._activeAudioSources.push(source);
+        }
+
+        lastChunkEndPromise = new Promise<void>((resolve) => {
+          source.onended = () => {
+            try { source.disconnect(); } catch {}
+            if (typeof window !== "undefined") {
+              const idx = (window as any)._activeAudioSources.indexOf(source);
+              if (idx > -1) (window as any)._activeAudioSources.splice(idx, 1);
+            }
+            resolve();
+          };
+        });
+      } catch (err) {
+        console.warn("Streaming PCM chunk enqueue error:", err);
+      }
+    },
+    waitForCompletion: async () => {
+      try {
+        await lastChunkEndPromise;
+      } finally {
+        try {
+          tremoloLfo.stop();
+          tremoloLfo.disconnect();
+          tremoloDepthGain.disconnect();
+          emotionFilter.disconnect();
+          gainNode.disconnect();
+          compressor.disconnect();
+        } catch {}
+      }
+    },
+  };
+}
+
 export async function playBirthdayMelody(): Promise<void> {
   try {
-    const AudioCtxClass = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtxClass) return;
-    const audioCtx = new AudioCtxClass();
+    const audioCtx = await getSharedPlaybackAudioContext(24000);
+    if (!audioCtx) return;
     const now = audioCtx.currentTime;
     
     const tempo = 135; // BPM

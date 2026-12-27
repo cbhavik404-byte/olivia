@@ -1,4 +1,5 @@
 import { NEWS_CATEGORIES, NewsArticle, NewsCategory } from "../types";
+import { apiFetch } from "./accessService";
 
 export async function fetchStoredNews(category?: string, query?: string): Promise<{
   categories: readonly string[];
@@ -7,7 +8,7 @@ export async function fetchStoredNews(category?: string, query?: string): Promis
   const params = new URLSearchParams();
   if (category && category !== "All") params.set("category", category);
   if (query && query.trim()) params.set("query", query.trim());
-  const resp = await fetch(`/api/news?${params.toString()}`, {
+  const resp = await apiFetch(`/api/news?${params.toString()}`, {
     signal: AbortSignal.timeout(5000),
   });
   if (!resp.ok) {
@@ -21,7 +22,7 @@ export async function syncNewsRss(category?: string): Promise<{
   updated: number;
   articles: NewsArticle[];
 }> {
-  const resp = await fetch("/api/news/sync", {
+  const resp = await apiFetch("/api/news/sync", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ category }),
@@ -36,7 +37,7 @@ export async function searchLiveBreakingNews(query: string, category?: string): 
   articles: NewsArticle[];
   briefing: string;
 }> {
-  const resp = await fetch("/api/news/live-search", {
+  const resp = await apiFetch("/api/news/live-search", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ query, category }),
